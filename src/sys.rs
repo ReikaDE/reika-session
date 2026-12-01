@@ -171,13 +171,22 @@ impl Handle {
         }
     }
 
+    /// Asks it to end.
+    pub fn ask(&self) {
+        self.signal(libc::SIGTERM);
+    }
+
+    pub fn kill(&self) {
+        self.signal(libc::SIGKILL);
+    }
+
     /// Asks it to end, and kills it if it does not in time.
     pub fn end(&self, time: Duration) -> bool {
-        self.signal(libc::SIGTERM);
+        self.ask();
         if self.wait(time) {
             return true;
         }
-        self.signal(libc::SIGKILL);
+        self.kill();
         self.wait(Duration::from_secs(2));
         false
     }

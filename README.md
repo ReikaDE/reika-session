@@ -31,6 +31,11 @@ KWallet's place, also in Plasma.
   cancel, or log out anyway. `reika-session logout --cancel` and `--now` do
   the same without it. Then everything is ended, which cannot be canceled:
   units and programs get 10 seconds, and then the compositor gets 10.
+- **Only the top process of each program is asked to end** (SIGTERM), and
+  ends its own helpers. Chromium and Electron crash if their helpers end
+  first, and move their main process out of Reika's scope. So it is also
+  found there, but another desktop's programs are left alone. After 7 of
+  the 10 seconds, systemd ends the rest.
 - **Signals skip the first step,** as nobody may be there to answer. So
   **`systemctl poweroff` and the power button do not wait for programs.**
   Neither does a crash of the compositor, which ends the session.

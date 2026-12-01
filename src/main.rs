@@ -8,6 +8,7 @@ mod control;
 mod environment;
 mod files;
 mod logout;
+mod programs;
 mod scope;
 mod session;
 mod sys;

@@ -436,6 +436,74 @@ def case_scopes():
     assert text("order").endswith("compositor\n")
 
 
+MOVING = ["/usr/bin/python3", "-I", "/sandbox/moving_program.py"]
+
+
+def moving(*names):
+    """What each of these has said last."""
+    said = dict(line.split() for line in text("moving").splitlines())
+    return [said.get(name) for name in names]
+
+
+def case_programs_that_move():
+    """Only the top of each program is asked, also if it moved away from
+    its helpers, as in Chromium. Other desktops' programs are left alone."""
+    baseline = environment()
+    with RealUnits() as units:
+        stub("moves", f"exec {' '.join(MOVING)} from-autostart quick")
+        units.entry("moves", "", "moves")
+        systemctl("daemon-reload")
+        process = start(wallet_login("/none"))
+        mine = {
+            "plain": [*MOVING, "plain", "quick"],
+            # It looks like one of Reika's own scopes.
+            "reika-thing": [*MOVING, "reika-thing", "quick"],
+            "slow": [*MOVING, "slow", "slow"],
+            "script": ["sh", "-c", f"{' '.join(MOVING)} script quick; true"],
+            # It asks its program itself, and that must be the only time.
+            "forwards": [
+                "sh",
+                "-c",
+                f"{' '.join(MOVING)} forwards quick & trap 'kill $!; exit' TERM; wait",
+            ],
+        }
+        for program in mine.values():
+            subprocess.Popen([SESSION, "run", "--", *program], env=LOGIN)
+        terminal = subprocess.Popen([*MOVING, "org.kde.konsole", "terminal"], env=LOGIN)
+        names = [*mine, "from-autostart"]
+        all_started = ["started"] * (len(names) + 1)
+        wait("the programs", lambda: moving(*names, "org.kde.konsole") == all_started)
+        wait("the typed one", lambda: run("pgrep", "-f", "[s]leep 7654", check=False).stdout)
+        began = time.monotonic()
+        command("logout", "--now")
+        assert process.wait(30) == 0, LOG.read_text()
+        took = time.monotonic() - began
+        assert moving(*names) == ["clean"] * len(names), text("moving")
+        assert 2 <= took < 6, took
+        assert alive(terminal.pid), "the other desktop's terminal"
+        assert not run("pgrep", "-f", "[s]leep 7654", check=False).stdout
+        assert "in time" not in LOG.read_text(), LOG.read_text()
+        terminal.kill()
+        terminal.wait()
+        assert not failed_units(), failed_units()
+    assert environment() == baseline
+
+
+def case_moved_program_is_stuck():
+    """It is killed in the end, and not left for the next session."""
+    baseline = environment()
+    process = start()
+    stuck = subprocess.Popen([SESSION, "run", "--", *MOVING, "stuck", "stuck"], env=LOGIN)
+    wait("the program", lambda: moving("stuck") == ["started"])
+    began = time.monotonic()
+    command("logout", "--now")
+    stuck.wait(20)
+    finish(process, baseline)
+    took = time.monotonic() - began
+    assert stuck.returncode == -signal.SIGKILL and 6 < took < 12, took
+    assert f"process {stuck.pid} did not end in time" in LOG.read_text()
+
+
 def case_stuck_unit_and_compositor():
     """A unit and a compositor that do not end take their limits."""
     stuck = pathlib.Path.home() / ".config/systemd/user/part.service.d"
@@ -617,7 +685,7 @@ def crash_running(process, also, baseline):
 STARTING = (
     "state service old-portals held compositor-saved compositor ready changes-saved environment target"
 ).split()
-ENDING = "units-ended compositor-ended portals-ended environment-back state-removed".split()
+ENDING = "programs-ended units-ended compositor-ended portals-ended environment-back state-removed".split()
 
 
 def case_crashes_after_each_step():
@@ -1113,7 +1181,7 @@ def case_scopes_and_privileges():
 # ---------------------------------------------------------------------------
 
 NAMES = "mode comp-pid comp-env asked say say.new order part-env p ready menu-pid menu-answer menu-choices started "
-NAMES += "notifications wallet-open wallet-none trap crashed-once scope script"
+NAMES += "notifications wallet-open wallet-none trap crashed-once scope script moving"
 BASELINE = {}
 
 

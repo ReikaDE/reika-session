@@ -34,7 +34,7 @@ use crate::{
     environment::{self, Changes},
     files::{self, Files, State, log},
     logout::{Effect, Input, Logout},
-    scope,
+    programs, scope,
     sys::{self, Handle, Process, Received, Signals},
     wire::{Event, Request},
 };
@@ -62,6 +62,8 @@ const CLOSING: Duration = Duration::from_millis(500);
 const TARGET_START: Duration = Duration::from_secs(30);
 /// How long units and programs may take to end, all together.
 const UNITS: Duration = Duration::from_secs(10);
+/// How much of that programs have before systemd ends the rest.
+const PROGRAMS: Duration = Duration::from_secs(7);
 /// How long the compositor may take after that.
 const COMPOSITOR: Duration = Duration::from_secs(10);
 const PORTALS_STOP: Duration = Duration::from_secs(5);
@@ -106,6 +108,8 @@ fn put_back(files: &Files, state: &State, compositor: Option<&Handle>, shared: b
     let mut problems = Vec::new();
     let bus = Bus::connect(files.dir());
     let end = Instant::now() + UNITS;
+    programs::end(shared, PROGRAMS);
+    sys::step("programs-ended");
     if let Ok(bus) = &bus {
         let mut patterns = vec![TARGET, scope::PATTERN];
         if !shared {
