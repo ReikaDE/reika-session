@@ -1090,6 +1090,54 @@ def case_wallet():
     silent.close()
 
 
+def case_real_kwallet():
+    """The real ksecretd, handoff, and portal, whose unit waits for the
+    graphical session. Nothing may wait for the portal before that."""
+    if not pathlib.Path("/reika-comp").exists():
+        return "skipped: no reika-comp"
+    needed = ("/usr/bin/ksecretd", "/usr/lib/pam_kwallet_init", "/usr/lib/systemd/user/xdg-desktop-portal.service")
+    if missing := [path for path in needed if not pathlib.Path(path).exists()]:
+        return f"skipped: no {missing[0]}"
+    unit = pathlib.Path(needed[2]).read_text()
+    assert "After=graphical-session.target" in unit, "or this test shows nothing"
+    baseline = environment()
+    with RealUnits():
+        # Not the stand-ins.
+        for name in ("xdg-desktop-portal.service", "plasma-xdg-desktop-portal-kde.service"):
+            (UNITS / name).unlink()
+        systemctl("daemon-reload")
+        # The handoff sends lines, so no odd values.
+        login = {n: v for n, v in real_compositor().items() if n not in ("ODD", "ESCAPE", "LATIN")}
+        login |= {"PAM_KWALLET5_LOGIN": str(RUNTIME / "kwallet5.socket")}
+        pid = run("python3", "-I", "/sandbox/pam_login.py", env=login).stdout.strip()
+        try:
+            time.sleep(1)
+            assert alive(pid), "it must still wait for the handoff"
+            secret = "busctl --user call org.freedesktop.DBus /org/freedesktop/DBus org.freedesktop.DBus".split()
+            secret += ["NameHasOwner", "s", "org.freedesktop.secrets"]
+            assert "false" in run(*secret).stdout
+            began = time.monotonic()
+            process = start(login)
+            assert environment()["QT_QPA_PLATFORMTHEME"] == "xdgdesktopportal", "for all other programs"
+            wait("the graphical session", lambda: active("graphical-session.target"))
+            took = time.monotonic() - began
+            assert "KWallet is open" in LOG.read_text(), LOG.read_text()
+            assert "a problem with KWallet" not in LOG.read_text()
+            assert took < 3, took
+            assert "true" in run(*secret).stdout
+            command("logout", "--now")
+            assert process.wait(30) == 0, LOG.read_text()
+        finally:
+            subprocess.run(["pkill", "-KILL", "-x", "ksecretd"])
+            (RUNTIME / "kwallet5.socket").unlink(missing_ok=True)
+            wait("ksecretd's end", lambda: not alive(pid))
+        # The real portals can fail: the document portal needs FUSE, and GTK's
+        # can lose its display first.
+        failed = [line for line in failed_units().splitlines() if "-portal" not in line.split()[0]]
+        assert not failed, failed
+    assert environment() == baseline
+
+
 def case_missing_programs():
     """Without any of them, the session starts, and no unit has failed."""
     with RealUnits(bridges=False, mako=False):

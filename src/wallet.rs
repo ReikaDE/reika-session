@@ -102,8 +102,14 @@ fn file(files: &Files) -> PathBuf {
 }
 
 /// Runs the handoff. Whether it worked is seen by looking at the wallet.
+///
+/// KWallet gets this environment. With a platform theme, such as Reika's
+/// own `xdgdesktopportal`, Qt can wait for the portal as it starts. But the
+/// portal's unit waits for the graphical session, which waits for this.
+/// KWallet does not need a theme.
 fn hand_over() {
     let child = Command::new(program())
+        .env_remove("QT_QPA_PLATFORMTHEME")
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
