@@ -1,0 +1,9 @@
+# SPDX-FileCopyrightText: 2026 ReikaDE contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+# A stand-in for the real one.
+[Unit]
+DefaultDependencies=no
+BindsTo=graphical-session.target
+Before=graphical-session.target
+Wants=graphical-session-pre.target part.service
+After=graphical-session-pre.target

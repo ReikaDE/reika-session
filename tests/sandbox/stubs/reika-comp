@@ -1,0 +1,72 @@
+#!/usr/bin/python3 -I
+# SPDX-FileCopyrightText: 2026 ReikaDE contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""A stand-in for the compositor. /tmp/mode says what it does. It writes
+down what it is asked in /tmp/asked, and sends what is in /tmp/say."""
+
+import json, os, pathlib, select, signal, socket, subprocess, sys, time
+
+tmp = pathlib.Path("/tmp")
+mode = (tmp / "mode").read_text().strip()
+(tmp / "comp-pid").write_text(str(os.getpid()))
+(tmp / "comp-env").write_text(json.dumps(dict(os.environ)))
+sock = socket.socket(fileno=int(os.environ["REIKA_SESSION_FD"]))
+
+
+def message(kind, *fields):
+    body = b"".join(os.fsencode(f) + b"\0" for f in fields)
+    return bytes([1, kind]) + len(fields).to_bytes(2, "little") + body
+
+
+def ended(*_):
+    with open("/tmp/order", "a") as f:
+        f.write("compositor\n")
+    if mode != "stubborn":
+        sys.exit(0)
+
+
+signal.signal(signal.SIGTERM, ended)
+report = message(
+    1,
+    "WAYLAND_DISPLAY=wayland-test",
+    "DISPLAY=:5",
+    "WAYLAND_SOCKET",
+    "XDG_SESSION_TYPE=wayland",
+    "XMODIFIERS=@im=a \"b\" 'c' $d %e\nf;g",
+    "QT_IM_MODULES=wayland;fcitx",
+    b"REPORT_LATIN=caf\xe9",
+    "REPORT_EMPTY=",
+)
+if mode == "exit":
+    sys.exit(3)
+if mode == "close":
+    sock.close()
+    time.sleep(60)
+if mode == "hang":
+    time.sleep(60)
+if mode == "half":
+    sock.send(report[:20])
+    sock.close()
+    time.sleep(60)
+if mode == "bad":
+    for bad in (b"", b"\x01", b"\x02" + report[1:], report[:-1], b"\x01" * 70000, message(99)):
+        sock.send(bad)
+sock.send(report)
+
+while True:
+    ready, _, _ = select.select([sock], [], [], 0.02)
+    if ready:
+        request = sock.recv(70000)
+        if not request:
+            # Like the real one, it goes on.
+            signal.pause()
+        with open("/tmp/asked", "a") as f:
+            f.write(f"{request[1]} {request[4:-1].decode()}\n")
+    say = tmp / "say"
+    if say.exists():
+        for line in say.read_text().splitlines():
+            if line == "crash":
+                os.kill(os.getpid(), signal.SIGKILL)
+            kind, *fields = json.loads(line)
+            sock.send(message(kind, *fields))
+        say.unlink()

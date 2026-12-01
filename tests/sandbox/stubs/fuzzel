@@ -1,0 +1,13 @@
+#!/bin/bash
+# SPDX-FileCopyrightText: 2026 ReikaDE contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# A stand-in for the menu. It prints /tmp/menu-answer, once there is one.
+cat > /tmp/menu-choices
+echo "$WAYLAND_DISPLAY" > /tmp/menu-display
+echo $$ > /tmp/menu-pid
+until [ -e /tmp/menu-answer ]; do sleep 0.02; done
+# The session may end this as soon as it has the answer.
+answer=$(cat /tmp/menu-answer)
+rm /tmp/menu-answer
+echo "$answer"

@@ -1,0 +1,5 @@
+# SPDX-FileCopyrightText: 2026 ReikaDE contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+# A stand-in for the real one.
+[Service]
+ExecStart=/usr/bin/sleep infinity

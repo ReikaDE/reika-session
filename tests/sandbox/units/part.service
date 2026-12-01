@@ -1,0 +1,11 @@
+# SPDX-FileCopyrightText: 2026 ReikaDE contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+# A part of the session. It writes down its environment, and at the end,
+# whether the compositor still runs.
+[Unit]
+PartOf=graphical-session.target
+After=graphical-session.target
+
+[Service]
+ExecStart=/bin/sh -c 'env -0 > /tmp/part-env; exec sleep infinity'
+ExecStop=/bin/sh -c 'pgrep -f "[s]tubs/reika-comp" > /dev/null && echo part-before-compositor >> /tmp/order'

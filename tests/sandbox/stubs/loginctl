@@ -1,0 +1,16 @@
+#!/bin/bash
+# SPDX-FileCopyrightText: 2026 ReikaDE contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# A stand-in. /tmp/logins has a line for each login: ID TYPE CLASS STATE.
+[ ! -e /tmp/logins-hang ] || exec sleep 60
+[ ! -e /tmp/logins-fail ] || exit 1
+case $1 in
+  show-user) cut -d' ' -f1 /tmp/logins | tr '\n' ' '; echo ;;
+  show-session)
+    while read -r id type class state; do
+      [ "$id" != "$2" ] || { printf 'Type=%s\nClass=%s\nState=%s\n' "$type" "$class" "$state"; exit 0; }
+    done < /tmp/logins
+    exit 1 ;;
+  *) exit 1 ;;
+esac
