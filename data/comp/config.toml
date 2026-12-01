@@ -1,0 +1,13 @@
+# SPDX-FileCopyrightText: 2026 ReikaDE contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# Reika's settings for the compositor, on top of its built-in ones. Your own
+# go in ~/.config/reika/comp/config.toml, and win over these.
+
+version = 1
+
+[bindings]
+# Programs that fuzzel starts end when you log out, as all others do.
+"Meta" = "spawn fuzzel --launch-prefix='reika-session run --'"
+"Meta+Return" = "spawn alacritty"
+"Meta+F" = "fullscreen"

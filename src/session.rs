@@ -43,6 +43,16 @@ pub const TARGET: &str = "reika-session.target";
 const GRAPHICAL: &str = "graphical-session.target";
 const GRAPHICAL_PRE: &str = "graphical-session-pre.target";
 const PORTALS: [&str; 2] = ["xdg-desktop-portal*.service", "*-xdg-desktop-portal-*.service"];
+/// What can have failed as the compositor went away. The next login must
+/// not start with that.
+const BRIDGES: [&str; 6] = [
+    "reika-wallet.service",
+    "reika-wallet-warning.service",
+    "reika-waybar.service",
+    "reika-idle.service",
+    "reika-polkit-agent.service",
+    "mako.service",
+];
 const KDED: &str = "org.kde.kded6";
 
 /// How long the compositor may take to be ready.
@@ -138,7 +148,9 @@ fn put_back(files: &Files, state: &State, compositor: Option<&Handle>, shared: b
         log(&format!("{unit} did not end in time, and is killed"));
         bus.kill(&unit);
     }
-    if shared {
+    if !shared {
+        bus.reset_failed(&BRIDGES);
+    } else {
         return Err(
             "another desktop runs: its settings were left alone, and the rest is kept for later".into(),
         );

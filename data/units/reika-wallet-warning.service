@@ -1,0 +1,17 @@
+# SPDX-FileCopyrightText: 2026 ReikaDE contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# Not a part of reika-wallet.service: notifications only work after
+# graphical-session.target, which waits for that.
+
+[Unit]
+Description=Warning about KWallet
+PartOf=graphical-session.target
+After=graphical-session.target mako.service
+ConditionPathExists=%t/reika-wallet-warning
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/reika-session wallet-warning
+TimeoutStartSec=20
+Slice=session.slice

@@ -50,6 +50,14 @@ type Job = (
     dbus::Path<'static>,
 );
 
+/// Who has the Secret Service.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SecretService {
+    None,
+    KWallet { open: bool },
+    Other,
+}
+
 pub struct Bus(Connection);
 
 fn property<'a, T: RefArg + 'static>(name: &'a str, value: T) -> Property<'a> {
@@ -229,6 +237,56 @@ impl Bus {
         let (path,): (dbus::Path,) = self.manager().method_call(MANAGER, "GetUnitByPID", (pid,)).ok()?;
         let unit = self.0.with_proxy(SYSTEMD, path, CALL);
         unit.get(UNIT, "Id").ok()
+    }
+
+    /// Who has the Secret Service now. **This never starts one:** it only
+    /// talks to the connection that has the name, and not to the name,
+    /// for which D-Bus could start GNOME Keyring.
+    pub fn secret_service(&self) -> Result<SecretService, String> {
+        const BUS: &str = "org.freedesktop.DBus";
+        const SERVICE: &str = "org.freedesktop.Secret.Service";
+        const COLLECTION: &str = "org.freedesktop.Secret.Collection";
+        let error = |e: dbus::Error| format!("looking at the Secret Service: {}", e.name().unwrap_or("?"));
+        let time = Duration::from_secs(1);
+        let bus = self.0.with_proxy(BUS, "/org/freedesktop/DBus", time);
+        let owner: Result<(String,), _> = bus.method_call(BUS, "GetNameOwner", ("org.freedesktop.secrets",));
+        let owner = match owner {
+            Ok((owner,)) => owner,
+            Err(e) if e.name() == Some("org.freedesktop.DBus.Error.NameHasNoOwner") => {
+                return Ok(SecretService::None);
+            }
+            Err(e) => return Err(error(e)),
+        };
+        let (pid,): (u32,) = bus
+            .method_call(BUS, "GetConnectionUnixProcessID", (&owner,))
+            .map_err(error)?;
+        let program = std::fs::read_link(format!("/proc/{pid}/exe"));
+        let program = program.map_err(|e| format!("the Secret Service's program: {e}"))?;
+        // Also if it was updated while it runs.
+        let name = program.file_name().unwrap_or_default().to_string_lossy();
+        if name.trim_end_matches(" (deleted)") != "ksecretd" {
+            return Ok(SecretService::Other);
+        }
+        let service = self.0.with_proxy(&owner, "/org/freedesktop/secrets", time);
+        let (default,): (dbus::Path,) = service
+            .method_call(SERVICE, "ReadAlias", ("default",))
+            .map_err(error)?;
+        if &*default == "/" {
+            return Ok(SecretService::KWallet { open: false });
+        }
+        let collection = self.0.with_proxy(&owner, default, time);
+        let locked: bool = collection.get(COLLECTION, "Locked").map_err(error)?;
+        Ok(SecretService::KWallet { open: !locked })
+    }
+
+    /// Forgets that units failed, and how often they were started.
+    pub fn reset_failed(&self, units: &[&str]) {
+        for unit in units {
+            // One that is not loaded has nothing to forget.
+            let _ = self
+                .manager()
+                .method_call::<(), _, _, _>(MANAGER, "ResetFailedUnit", (unit,));
+        }
     }
 
     /// Shows a notification, in place of `replaces` (0: none). It stays

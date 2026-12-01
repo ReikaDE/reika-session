@@ -1,0 +1,10 @@
+# SPDX-FileCopyrightText: 2026 ReikaDE contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+[Desktop Entry]
+Type=Application
+Name=Reika
+Comment=Reika Desktop Environment
+Comment[ja]=Reika デスクトップ環境
+TryExec=/usr/bin/reika-session
+Exec=/usr/bin/reika-session
+DesktopNames=Reika

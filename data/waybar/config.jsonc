@@ -1,0 +1,30 @@
+// SPDX-FileCopyrightText: 2026 ReikaDE contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+//
+// Reika's bar, until it has its own. To change it, copy both files to
+// ~/.config/reika/waybar/.
+// Windows: left click shows or minimizes, middle closes, right maximizes.
+{
+  "layer": "top",
+  "position": "bottom",
+  "height": 34,
+  "modules-left": ["ext/workspaces", "wlr/taskbar"],
+  "modules-right": ["tray", "clock"],
+  "ext/workspaces": {
+    "format": "{name}",
+    "on-click": "activate",
+    "sort-by-name": false,
+    "sort-by-coordinates": true
+  },
+  "wlr/taskbar": {
+    "all-outputs": false,
+    "format": "{icon} {title:.24} {short_state}",
+    "icon-size": 18,
+    "tooltip-format": "{app_id}: {title} ({state})",
+    "on-click": "minimize-raise",
+    "on-click-middle": "close",
+    "on-click-right": "maximize"
+  },
+  "tray": { "spacing": 8 },
+  "clock": { "format": "{:%H:%M}" }
+}

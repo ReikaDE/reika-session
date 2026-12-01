@@ -1,0 +1,18 @@
+# SPDX-FileCopyrightText: 2026 ReikaDE contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+[Unit]
+Description=Password prompts of polkit (polkit-gnome)
+PartOf=graphical-session.target
+Requisite=graphical-session.target
+After=graphical-session.target
+ConditionFileIsExecutable=/usr/lib/polkit-gnome/polkit-gnome-authentication-agent-1
+StartLimitIntervalSec=60
+StartLimitBurst=4
+
+[Service]
+ExecStart=/usr/lib/polkit-gnome/polkit-gnome-authentication-agent-1
+Restart=on-failure
+RestartSec=1
+TimeoutStopSec=5
+Slice=session.slice

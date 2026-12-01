@@ -7,8 +7,14 @@ Part of [Reika DE](https://github.com/ReikaDE), a Wayland desktop environment.
 `reika-session.target`. At the end, it stops all of that, and puts the
 environment back. `reika-session --help` lists its commands.
 
-**Not complete yet:** the target, the session file for the login screen, and
-the packages do not exist yet.
+**Not ready for daily use.** It has not been run with a real login yet, and
+portals and sleep are not set up.
+
+**Do not open a browser or Electron profile in Reika that you also use in
+another desktop, such as KDE, not even once.** With another place for its
+passwords, the program can lose its cookies and passwords for good. Use new
+profiles. **Where you use KWallet, do not install GNOME Keyring:** it takes
+KWallet's place, also in Plasma.
 
 ## How it works
 
@@ -46,6 +52,62 @@ them back, and only the user can read it.
 **`reika-comp` has the same file** (`src/session/wire.rs`): change both, and
 the version in them.
 
+## What it starts
+
+`reika-session.target` starts these, in this order:
+
+1. **KWallet's handoff and a check,** only with `kwallet-pam`. The login
+   screen must give KWallet the password (`pam_kwallet5`). If the wallet is
+   not open after that, or another program has its place, a notification
+   says so. **It only warns,** changes nothing, and is over after 8 seconds
+   (15 if something hangs). It never starts a password service.
+2. `graphical-session.target`
+3. **XDG autostart,** which also starts fcitx5, and these programs. Each is
+   left out if it is not installed. After a crash, the first three are
+   started again, up to three times in a minute. mako comes back with the
+   next notification.
+
+| Unit | Program | Your own settings |
+| --- | --- | --- |
+| `reika-waybar.service` | Waybar, the bar | `config.jsonc` and `style.css` in `~/.config/reika/waybar/` |
+| `reika-idle.service` | swayidle: locks after 5 minutes (swaylock), and turns the screens off after 10 (wlopm) | `~/.config/reika/idle/swayidle.conf` |
+| `reika-polkit-agent.service` | polkit-gnome | |
+| `mako.service` | mako, notifications (mako's own unit) | `~/.config/mako/config` |
+
+To turn one off: `systemctl --user mask reika-waybar.service`, for example.
+If you have enabled Waybar's own `waybar.service`, turn one of them off, or
+there are two bars.
+
+`/usr/share/reika/comp/config.toml` has these keys, and your own settings
+for the compositor win over them:
+
+| Key | Does |
+| --- | --- |
+| Meta | fuzzel |
+| Meta+Enter | Alacritty |
+| Meta+F | Fullscreen |
+| Ctrl+Alt+Backspace | Log out (one of the compositor's own keys) |
+
+**Programs that you start with keys or from fuzzel end when you log out,**
+also `tmux` and long jobs in a terminal. To keep one: `loginctl
+enable-linger`, and start it with `systemd-run --user`. Keys that also work
+while locked start their programs without this.
+
+## Installing
+
+On Arch Linux, build the packages `reika-theme`, `reika-comp`, and
+`reika-session`, in this order, each in the `packaging/arch` folder of its
+repository. `REIKA_SRC` builds what is committed in a checkout. Without it,
+they get the latest commit from GitHub:
+
+```sh
+REIKA_SRC=~/ReikaDE/reika-session makepkg -si
+```
+
+With Rust from rustup, add `-d`. Building needs several GB, so do not build
+in a `/tmp` that is in memory. The packages change nothing in `/etc`, and
+do not enable a login screen. Choose *Reika* in yours.
+
 ## Building
 
 Requires [`just`](https://github.com/casey/just), libdbus, and pkgconf.
@@ -58,7 +120,7 @@ just sandbox
 
 `just sandbox` tests it with a private `systemd --user` and `dbus-broker`
 (`tests/sandbox/run.sh`). It needs a user session with systemd, bubblewrap,
-Python, and dbus-broker. The sandbox cannot reach your session's systemd and
+Python with PyGObject, dbus-broker, `kwallet-pam`, and socat. The sandbox cannot reach your session's systemd and
 D-Bus. It is started in a scope of its own, which is all that it asks of
 them. The cases with a real compositor use `../reika-comp/target/debug`, and
 are skipped without it.

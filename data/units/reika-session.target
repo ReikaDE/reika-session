@@ -1,0 +1,28 @@
+# SPDX-FileCopyrightText: 2026 ReikaDE contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# reika-session starts this when the compositor is ready and the user's
+# systemd has its environment. The order is:
+#
+#   1. reika-wallet.service
+#   2. graphical-session.target
+#   3. autostart and the services below, which all wait for 2.
+#
+# Without DefaultDependencies=no, this would wait for what it wants, which
+# waits for graphical-session.target, which waits for this.
+#
+# Every service does nothing if its program is not installed. To turn one
+# off: systemctl --user mask reika-waybar.service (for example).
+
+[Unit]
+Description=Reika session
+Documentation=https://github.com/ReikaDE/reika-session
+DefaultDependencies=no
+BindsTo=graphical-session.target
+Before=graphical-session.target
+Wants=graphical-session-pre.target
+After=graphical-session-pre.target
+Wants=reika-wallet.service reika-wallet-warning.service
+Wants=xdg-desktop-autostart.target
+Wants=reika-waybar.service reika-idle.service reika-polkit-agent.service
+Wants=mako.service

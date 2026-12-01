@@ -1,0 +1,12 @@
+/* SPDX-FileCopyrightText: 2026 ReikaDE contributors
+ * SPDX-License-Identifier: GPL-3.0-or-later */
+* { font-family: sans-serif; font-size: 14px; border-radius: 0; }
+window#waybar { background: #11131f; color: #d8deee; }
+#workspaces button, #taskbar button {
+  color: #d8deee; background: transparent; border: none;
+  padding: 0 10px; margin: 2px;
+}
+#workspaces button.active, #taskbar button.active { background: #0e5c68; }
+#taskbar button.minimized { color: #7d859c; }
+#workspaces button.urgent { background: #a8201a; }
+#tray, #clock { padding: 0 10px; }

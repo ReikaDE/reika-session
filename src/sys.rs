@@ -265,6 +265,15 @@ pub fn lock(file: &File, block: bool) -> io::Result<bool> {
     }
 }
 
+/// Kills the process group of a child that was not waited for yet, so its
+/// number still is its own.
+pub fn kill_group(leader: u32) {
+    if let Ok(group @ 2..) = libc::pid_t::try_from(leader) {
+        // Safety: only sends a signal.
+        unsafe { libc::kill(-group, libc::SIGKILL) };
+    }
+}
+
 /// For the sandbox's tests, and only in debug builds: dies after the step
 /// that `REIKA_SESSION_CRASH_AFTER` names.
 pub fn step(name: &str) {
@@ -350,6 +359,9 @@ mod tests {
         assert!(matches!(receive(&b).unwrap(), Received::TooLong));
         assert!(matches!(receive(&b).unwrap(), Received::Message(m) if m == b"two"));
         drop(a);
+        // A program that another test starts right now has it until exec.
+        let mut poll = [poll_fd(b.as_raw_fd(), libc::POLLIN)];
+        wait(&mut poll, Some(Duration::from_secs(5))).unwrap();
         assert!(matches!(receive(&b).unwrap(), Received::Closed));
     }
 }

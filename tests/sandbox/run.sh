@@ -46,7 +46,7 @@ timeout --kill-after=5 "${REIKA_SANDBOX_TIME:-900}" \
   --tmpfs /home --dir /home/test --tmpfs /run --dir /run/systemd/system \
   --dir /run/systemd/journal --dir /run/reika-sandbox --perms 0700 --dir "$runtime" \
   --bind "$cgroup" /sys/fs/cgroup \
-  --ro-bind "$here" /sandbox --ro-bind "$repo/target/debug/reika-session" /bin-test/reika-session \
+  --ro-bind "$here" /sandbox --ro-bind "$repo/data" /data --ro-bind "$repo/target/debug/reika-session" /bin-test/reika-session \
   "${real[@]}" --chdir /home/test \
   --setenv HOME /home/test --setenv XDG_RUNTIME_DIR "$runtime" --setenv PATH /usr/bin \
   --setenv LANG C.UTF-8 --setenv PYTHONDONTWRITEBYTECODE 1 \

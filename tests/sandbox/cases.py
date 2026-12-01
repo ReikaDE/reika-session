@@ -5,6 +5,7 @@
 import json
 import os
 import pathlib
+import re
 import shutil
 import signal
 import socket
@@ -802,9 +803,317 @@ def case_real_compositor_and_mako():
     assert_clean(baseline)
 
 
+# The real units ------------------------------------------------------------
+
+UNITS = pathlib.Path.home() / ".config/systemd/user"
+STUBS = TMP / "bridges"
+BRIDGES = {
+    "/usr/bin/waybar": "waybar",
+    "/usr/bin/swayidle": "swayidle",
+    "/usr/lib/polkit-gnome/polkit-gnome-authentication-agent-1": "polkit",
+}
+
+
+class RealUnits:
+    """Installs the real units, with other paths for their programs, and
+    programs that write down when they start, with which display."""
+
+    def __init__(self, bridges=True, mako=True):
+        self.bridges, self.mako = bridges, mako
+
+    def __enter__(self):
+        self.saved = TMP / "units-before"
+        shutil.rmtree(self.saved, ignore_errors=True)
+        shutil.copytree(UNITS, self.saved)
+        shutil.rmtree(STUBS, ignore_errors=True)
+        STUBS.mkdir()
+        for unit in pathlib.Path("/data/units").iterdir():
+            text = unit.read_text()
+            text = text.replace("/usr/bin/reika-session", SESSION).replace("/usr/share/reika", "/data")
+            for path, name in BRIDGES.items():
+                text = text.replace(path, str(STUBS / name))
+            (UNITS / unit.name).write_text(text)
+        if self.bridges:
+            for name in BRIDGES.values():
+                stub(name)
+        mako = "[Unit]\nPartOf=graphical-session.target\nAfter=graphical-session.target\n[Service]\n"
+        mako += "Type=dbus\nBusName=org.freedesktop.Notifications\n"
+        mako += "ExecStart=/usr/bin/python3 -I /sandbox/fake_service.py notifications\n"
+        (UNITS / "mako.service").write_text(mako if self.mako else "[Unit]\nConditionPathExists=/none\n[Service]\nExecStart=/bin/false\n")
+        autostart = pathlib.Path.home() / ".config/autostart"
+        shutil.rmtree(autostart, ignore_errors=True)
+        autostart.mkdir()
+        stub("autostart")
+        self.autostart = autostart
+        self.entry("plain", "")
+        return self
+
+    def entry(self, name, line, program="autostart"):
+        (self.autostart / f"{name}.desktop").write_text(
+            f"[Desktop Entry]\nType=Application\nName={name}\nExec={STUBS / program} {name}\n{line}\n"
+        )
+
+    def __exit__(self, error, *_):
+        if error:
+            # Before its units are gone.
+            end_everything()
+        subprocess.run(["pkill", "-f", "[f]ake_service.py"])
+        shutil.rmtree(UNITS)
+        shutil.copytree(self.saved, UNITS)
+        shutil.rmtree(pathlib.Path.home() / ".config/autostart")
+        systemctl("daemon-reload")
+
+
+def stub(name, then="exec sleep infinity"):
+    path = STUBS / name
+    path.write_text(f'#!/bin/sh\necho "$(basename "$0") $1 $WAYLAND_DISPLAY" >> /tmp/started\n{then}\n')
+    path.chmod(0o755)
+
+
+def started():
+    return [line.split() for line in text("started").splitlines()]
+
+
+def failed_units():
+    return systemctl("list-units", "--failed", "--plain", "--no-legend")
+
+
+def wallet_login(init, **more):
+    return {**LOGIN, "REIKA_SESSION_WALLET_INIT": str(init), **more}
+
+
+def secrets(kind="secrets", program="ksecretd"):
+    """Starts a Secret Service whose program has this name."""
+    path = TMP / program
+    if not path.exists():
+        shutil.copy(os.path.realpath("/usr/bin/python3"), path)
+    process = subprocess.Popen([path, "/sandbox/fake_service.py", kind])
+    owner = "busctl --user call org.freedesktop.DBus /org/freedesktop/DBus org.freedesktop.DBus GetNameOwner s"
+    wait("the Secret Service", lambda: run(*owner.split(), "org.freedesktop.secrets", check=False).returncode == 0)
+    return process
+
+
+def case_real_units():
+    """The order, the display for everything, and no failed unit."""
+    baseline = environment()
+    with RealUnits():
+        systemctl("daemon-reload")
+        # The handoff is slow, and everything else waits for it.
+        stub("init", "sleep 1.5; echo handed-over >> /tmp/started; touch /tmp/wallet-open")
+        service = secrets()
+        process = start(wallet_login(STUBS / "init", PAM_KWALLET5_LOGIN="/x"))
+        wait("everything", lambda: len(started()) >= 6)
+        time.sleep(0.5)
+        lines = started()
+        assert lines[0] == ["init", "wayland-test"], lines
+        assert lines[1] == ["handed-over"], lines
+        rest = sorted(line[0] for line in lines[2:])
+        assert rest == ["autostart", "polkit", "swayidle", "waybar"], lines
+        assert all(line[-1] == "wayland-test" for line in lines if len(line) > 1), lines
+        assert "KWallet is open" in LOG.read_text()
+        assert not text("notifications"), "nothing to warn about"
+        assert active("mako.service") and not failed_units(), failed_units()
+        command("logout", "--now")
+        assert process.wait(30) == 0, LOG.read_text()
+        for unit in ("reika-waybar.service", "mako.service", "reika-wallet.service", "app-plain@autostart.service"):
+            assert not active(unit), unit
+        assert not failed_units(), failed_units()
+        service.kill()
+        service.wait()
+    assert environment() == baseline
+
+
+def case_autostart():
+    with RealUnits() as units:
+        units.entry("only-kde", "OnlyShowIn=KDE;")
+        units.entry("only-reika", "OnlyShowIn=Reika;")
+        units.entry("not-reika", "NotShowIn=Reika;")
+        units.entry("hidden", "Hidden=true")
+        stub("fcitx5")
+        units.entry("org.fcitx.Fcitx5", "X-KDE-autostart-after=panel", "fcitx5")
+        systemctl("daemon-reload")
+        process = start(wallet_login("/none"))
+        wait("the programs", lambda: len(started()) >= 6)
+        time.sleep(0.7)
+        names = sorted(line[1] for line in started() if line[0] in ("autostart", "fcitx5"))
+        assert names == ["only-reika", "org.fcitx.Fcitx5", "plain"], started()
+        command("logout", "--now")
+        assert process.wait(30) == 0 and not failed_units(), failed_units()
+
+
+def spring_the_trap():
+    """It must work, or that it was never sprung would show nothing."""
+    run("busctl", "--user", "--timeout=2", "call", "org.freedesktop.secrets", "/", "org.x", "Y", check=False)
+    wait("the trap", lambda: (TMP / "trap").exists())
+    # D-Bus gives up on it, and can start it again.
+    time.sleep(1)
+    (TMP / "trap").unlink()
+
+
+def case_wallet():
+    """Every result is right, in time, and the session always starts. D-Bus
+    never starts a Secret Service for the check."""
+    spring_the_trap()
+    real = "/usr/lib/pam_kwallet_init"
+    assert pathlib.Path(real).exists() and shutil.which("socat"), "needs kwallet-pam and socat"
+    silent = socket.socket(socket.AF_UNIX)
+    silent.bind("/tmp/silent")
+    silent.listen(1)
+    opens = STUBS / "opens"
+    hangs = STUBS / "hangs"
+    late = STUBS / "late"
+    # Name, program, PAM_KWALLET5_LOGIN, service (kind, program), what the
+    # log says, what the warning says, and the longest time.
+    cases = [
+        ("no KWallet", "/none", "/x", None, None, None, 2),
+        ("no variable", opens, None, None, "no-login", "did not unlock", 2),
+        ("empty variable", opens, "", None, "no-login", "did not unlock", 2),
+        ("no variable, closed", opens, None, ("secrets", "ksecretd"), "no-login", "did not unlock", 2),
+        ("dead socket", real, "/tmp/dead", None, "not-running", "not running", 8),
+        ("silent socket", real, "/tmp/silent", None, "not-running", "not running", 10),
+        ("handoff hangs", hangs, "/x", None, "not-running", "not running", 11),
+        ("opens", opens, "/x", ("secrets", "ksecretd"), "is open", None, 3),
+        ("opens late", late, "/x", ("secrets", "ksecretd"), "is open", None, 5),
+        ("stays closed", "/usr/bin/true", "/x", ("secrets", "ksecretd"), "closed", "is closed", 8),
+        ("no wallet", "/usr/bin/true", "/x", ("secrets", "ksecretd"), "closed", "is closed", 8),
+        ("another one", opens, "/x", ("secrets", "gnome-keyring-d"), "other-service", "GNOME Keyring", 3),
+        ("does not answer", opens, "/x", ("silent", "ksecretd"), "unknown", "did not answer", 5),
+    ]
+    with RealUnits():
+        systemctl("daemon-reload")
+        for name, program, login, service, log, warning, limit in cases:
+            reset()
+            stub("opens", "touch /tmp/wallet-open")
+            stub("hangs", "sleep 4321")
+            # It ends at once, and the wallet opens after that.
+            stub("late", "(sleep 1.5; touch /tmp/wallet-open) > /dev/null 2>&1 &")
+            if name == "no wallet":
+                (TMP / "wallet-none").touch()
+            process_service = secrets(*service) if service else None
+            values = {} if login is None else {"PAM_KWALLET5_LOGIN": login}
+            began = time.monotonic()
+            process = start(wallet_login(program, **values))
+            wait(f"{name}: autostart", lambda: any(s[0] == "autostart" for s in started()), 20)
+            took = time.monotonic() - began
+            assert took < limit, (name, took)
+            ran = any(s[0] in ("opens", "hangs", "late") for s in started())
+            assert ran == (bool(login) and program in (opens, hangs, late)), (name, started())
+            if log:
+                assert log in LOG.read_text(), (name, LOG.read_text())
+            else:
+                assert "KWallet" not in LOG.read_text(), LOG.read_text()
+            if warning:
+                shown = wait(f"{name}: the warning", lambda: text("notifications"))
+                assert warning in shown and shown.count("\n") == 1, (name, shown)
+                assert "Do not start browsers" in shown
+            else:
+                time.sleep(0.5)
+                assert not text("notifications"), (name, text("notifications"))
+            wait("the warning's file", lambda: not (RUNTIME / "reika-wallet-warning").exists())
+            assert run("pgrep", "-f", "[s]leep 4321", check=False).returncode == 1, name
+            assert not (TMP / "trap").exists(), f"{name}: D-Bus started a Secret Service"
+            assert not failed_units(), (name, failed_units())
+            command("logout", "--now")
+            assert process.wait(30) == 0, (name, LOG.read_text())
+            if process_service:
+                process_service.kill()
+                process_service.wait()
+    spring_the_trap()
+    silent.close()
+
+
+def case_missing_programs():
+    """Without any of them, the session starts, and no unit has failed."""
+    with RealUnits(bridges=False, mako=False):
+        systemctl("daemon-reload")
+        stub("opens", "true")
+        # Also a warning that nobody can show.
+        process = start(wallet_login(STUBS / "opens"))
+        wait("autostart", lambda: any(s[0] == "autostart" for s in started()))
+        for unit in ("reika-waybar", "reika-idle", "reika-polkit-agent"):
+            assert systemctl("show", "-P", "ConditionResult", f"{unit}.service") == "no", unit
+        wait("the warning to give up", lambda: "was not shown" in LOG.read_text(), 25)
+        wait("the unit", lambda: not active("reika-wallet-warning.service"))
+        assert not failed_units(), failed_units()
+        assert active("reika-session.target") and process.poll() is None
+        command("logout", "--now")
+        assert process.wait(30) == 0 and not failed_units(), failed_units()
+
+
+def case_bridge_crashes():
+    """It comes back, and stops trying at its limit."""
+    with RealUnits():
+        stub("waybar", "[ -e /tmp/crashed-once ] && exec sleep infinity; touch /tmp/crashed-once; exit 3")
+        stub("swayidle", "exit 3")
+        systemctl("daemon-reload")
+        for _ in range(2):
+            reset()
+            process = start(wallet_login("/none"))
+            wait("the bar, again", lambda: [s[0] for s in started()].count("waybar") == 2)
+            wait("the limit", lambda: "reika-idle.service" in failed_units(), 20)
+            assert [s[0] for s in started()].count("swayidle") == 4, started()
+            time.sleep(1.5)
+            assert active("reika-waybar.service"), "still there"
+            assert [s[0] for s in started()].count("swayidle") == 4, "no more tries"
+            # mako comes back with the next notification.
+            systemctl("kill", "--signal=KILL", "mako.service")
+            wait("mako to be gone", lambda: not active("mako.service"))
+            names = "org.freedesktop.Notifications /org/freedesktop/Notifications org.freedesktop.Notifications"
+            call = ["busctl", "--user", "call", *names.split(), "Notify", "susssasa{sv}i"]
+            run(*call, "test", "0", "", "again", "text", "0", "0", "0")
+            wait("mako", lambda: "again" in text("notifications") and active("mako.service"))
+            command("logout", "--now")
+            # The next login (the second round) can start all of them again.
+            assert process.wait(30) == 0 and not failed_units(), failed_units()
+
+
+def case_scopes_and_privileges():
+    """Programs that the real compositor starts get scopes, and the allow
+    list still knows them, and only them. Reika's own settings are valid."""
+    if not pathlib.Path("/reika-comp").exists():
+        return "skipped: no reika-comp"
+    if not shutil.which("wayland-info"):
+        return "skipped: no wayland-info"
+    info = os.path.realpath("/usr/bin/wayland-info")
+    shutil.copy(info, "/tmp/other-info")
+    config = TMP / "config/comp/config.toml"
+    config.parent.mkdir(parents=True, exist_ok=True)
+    own = pathlib.Path("/data/comp/config.toml").read_text()
+    config.write_text(f'{own}\n[privileged]\n"{info}" = ["windows"]\n')
+    code = "cat /proc/self/cgroup > /tmp/scope; pwd >> /tmp/scope; (cat /proc/self/cgroup) >> /tmp/scope"
+    (TMP / "script").write_text(
+        f"exec {info} > /tmp/info-listed; touch /tmp/info-1\n"
+        "exec /tmp/other-info > /tmp/info-other; touch /tmp/info-2\n"
+        f"exec {code}; touch /tmp/info-3\n"
+        "exec exec sleep 8765\n"
+    )
+    login = real_compositor()
+    wrapper = TMP / "real-bin/reika-comp"
+    wrapper.write_text(wrapper.read_text().replace("--no-xwayland", "--no-xwayland --script /tmp/script"))
+    baseline = environment()
+    process = start({**login, "REIKA_CONFIG_DIR": "/tmp/config"})
+    wait("the programs", lambda: all((TMP / f"info-{i}").exists() for i in (1, 2, 3)))
+    windows = "zwlr_foreign_toplevel_manager_v1"
+    assert windows in text("info-listed"), "the listed program has its privilege"
+    assert "wl_compositor" in text("info-other") and windows not in text("info-other")
+    lines = text("scope").splitlines()
+    assert re.search(r"/app\.slice/app-reika-sh-\d+\.scope$", lines[0]), lines
+    assert lines[2] == lines[0], "its child is in it, too"
+    sleep = wait("the last one", lambda: run("pgrep", "-f", "[s]leep 8765", check=False).stdout.strip())
+    assert scope_of(sleep).startswith("app-reika-sh-")
+    log = re.sub(r"\x1b\[[0-9;]*m", "", (LOG.parent / "comp.log").read_text())
+    assert not re.search(r"(WARN|ERROR).*(settings|binding)", log), log
+    command("logout", "--now")
+    assert process.wait(30) == 0, LOG.read_text()
+    assert not alive(sleep) and environment() == baseline
+    for path in TMP.glob("info-*"):
+        path.unlink()
+
+
 # ---------------------------------------------------------------------------
 
-NAMES = "mode comp-pid comp-env asked say say.new order part-env p ready menu-pid menu-answer menu-choices"
+NAMES = "mode comp-pid comp-env asked say say.new order part-env p ready menu-pid menu-answer menu-choices started "
+NAMES += "notifications wallet-open wallet-none trap crashed-once scope script"
 BASELINE = {}
 
 
@@ -817,6 +1126,8 @@ def reset(keep_environment=False):
         (TMP / name).unlink(missing_ok=True)
     (TMP / "logins").write_text("1 wayland user active\n")
     LOG.unlink(missing_ok=True)
+    # What an earlier case made fail.
+    systemctl("reset-failed")
     if keep_environment:
         return
     now = environment()
@@ -841,6 +1152,17 @@ def start_systemd():
     (units / "fake-kded6.service").write_text(
         "[Service]\nType=dbus\nBusName=org.kde.kded6\nExecStart=/usr/bin/python3 -I /sandbox/own_name.py org.kde.kded6\n"
     )
+    # A trap: D-Bus starts this if anything calls the name without an owner.
+    # (Here, dbus-broker does not read the folder in ~/.local/share.)
+    names = TMP / "dbus-services"
+    names.mkdir()
+    pathlib.Path("/etc/dbus-1").mkdir()
+    pathlib.Path("/etc/dbus-1/session-local.conf").write_text(
+        f"<busconfig><servicedir>{names}</servicedir></busconfig>"
+    )
+    (names / "org.freedesktop.secrets.service").write_text(
+        "[D-BUS Service]\nName=org.freedesktop.secrets\nExec=/usr/bin/touch /tmp/trap\n"
+    )
     log = open("/tmp/systemd.log", "w")
     subprocess.Popen(["/usr/lib/systemd/systemd", "--user", "--log-target=console"], stdout=log, stderr=log)
     wait("systemd", lambda: (RUNTIME / "systemd/private").exists())
@@ -848,6 +1170,15 @@ def start_systemd():
     os.environ["DBUS_SESSION_BUS_ADDRESS"] = f"unix:path={RUNTIME}/bus"
     wait("dbus-broker", lambda: run("busctl", "--user", "status", check=False).returncode == 0)
     return journal
+
+
+def end_everything():
+    """After a failure, so that later cases do not fail because of it."""
+    subprocess.run(["pkill", "-KILL", "-x", "reika-session"])
+    time.sleep(0.5)
+    wait("the cleanup service", lambda: not services(), 40)
+    command("cleanup", check=False)
+    systemctl("stop", "graphical-session.target", "xdg-desktop-portal.service", check=False)
 
 
 def main():
@@ -869,12 +1200,7 @@ def main():
             traceback.print_exc()
             failed.append(name)
             result = f"FAILED: {type(e).__name__}"
-            # Later cases should not fail because of this one.
-            subprocess.run(["pkill", "-KILL", "-x", "reika-session"])
-            time.sleep(0.5)
-            wait("the cleanup service", lambda: not services(), 40)
-            command("cleanup", check=False)
-            systemctl("stop", "graphical-session.target", "xdg-desktop-portal.service", check=False)
+            end_everything()
         print(f"{name}: {result} ({time.monotonic() - began:.1f} s)", flush=True)
     journal.close()
     if failed:

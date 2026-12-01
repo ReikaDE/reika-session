@@ -11,6 +11,7 @@ mod logout;
 mod scope;
 mod session;
 mod sys;
+mod wallet;
 // The same file as in reika-comp, which uses the other half.
 #[cfg_attr(not(test), allow(dead_code))]
 mod wire;
@@ -54,6 +55,9 @@ fn main() {
         ["cleanup"] => session::cleanup(false),
         ["cleanup", "--wait"] => session::cleanup(true),
         ["--dry-run"] => session::dry_run(),
+        // For the session's units.
+        ["wallet"] => wallet::run(),
+        ["wallet-warning"] => wallet::warn(),
         [session::HOLD] => std::process::exit(session::hold()),
         ["-h" | "--help"] => {
             print!("{USAGE}");

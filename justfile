@@ -27,3 +27,12 @@ lint:
 
 install: build
     install -Dm755 target/{{profile}}/reika-session "{{destdir}}{{prefix}}/bin/reika-session"
+    @just destdir="{{destdir}}" prefix="{{prefix}}" install-data
+
+# The units and settings have the paths of a package, under /usr.
+install-data:
+    install -Dm644 data/reika.desktop "{{destdir}}{{prefix}}/share/wayland-sessions/reika.desktop"
+    install -Dm644 -t "{{destdir}}{{prefix}}/lib/systemd/user" data/units/*
+    install -Dm644 -t "{{destdir}}{{prefix}}/share/reika/comp" data/comp/*
+    install -Dm644 -t "{{destdir}}{{prefix}}/share/reika/idle" data/idle/*
+    install -Dm644 -t "{{destdir}}{{prefix}}/share/reika/waybar" data/waybar/*

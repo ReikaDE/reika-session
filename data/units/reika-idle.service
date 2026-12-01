@@ -1,0 +1,18 @@
+# SPDX-FileCopyrightText: 2026 ReikaDE contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+[Unit]
+Description=Locking and screens when idle (swayidle)
+PartOf=graphical-session.target
+Requisite=graphical-session.target
+After=graphical-session.target
+ConditionFileIsExecutable=/usr/bin/swayidle
+StartLimitIntervalSec=60
+StartLimitBurst=4
+
+[Service]
+ExecStart=/bin/sh -c 'file="$${XDG_CONFIG_HOME:-$$HOME/.config}/reika/idle/swayidle.conf"; [ -r "$$file" ] || file=/usr/share/reika/idle/swayidle.conf; exec /usr/bin/swayidle -w -C "$$file"'
+Restart=on-failure
+RestartSec=1
+TimeoutStopSec=5
+Slice=session.slice

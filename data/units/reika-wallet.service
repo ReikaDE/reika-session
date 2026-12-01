@@ -1,0 +1,18 @@
+# SPDX-FileCopyrightText: 2026 ReikaDE contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# Programs that keep passwords must not start before this has ended. It has
+# a time limit, and the session also goes on if it fails.
+
+[Unit]
+Description=KWallet's handoff and check
+PartOf=graphical-session.target
+After=graphical-session-pre.target
+Before=graphical-session.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/bin/reika-session wallet
+TimeoutStartSec=15
+Slice=session.slice
