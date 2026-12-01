@@ -26,6 +26,9 @@ optdepends=('waybar: the bar'
             'wlopm: turning the screens off when idle'
             'polkit-gnome: password prompts of polkit'
             'alacritty: the terminal of Meta+Enter'
+            'xdg-desktop-portal-gtk: file pickers and other portals'
+            'xdg-desktop-portal-wlr: screen sharing and screenshots'
+            'gnome-keyring: passwords, only where KWallet is not used'
             'kwallet-pam: passwords, where KWallet is used')
 options=(!debug !lto)
 source=("${pkgname}::git+${REIKA_SRC:+file://}${REIKA_SRC:-ssh://git@github.com/ReikaDE/reika-session.git}")

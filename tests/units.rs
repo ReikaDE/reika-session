@@ -50,3 +50,26 @@ fn the_units_are_valid_and_have_no_cycle() {
     assert!(problems.is_empty(), "{text}");
     assert!(output.status.success(), "{text}");
 }
+
+/// `immutable` (`[$i]`) could lock the user's settings in Plasma.
+#[test]
+fn kded6_settings_have_reasons_and_lock_nothing() {
+    let text = include_str!("../data/xdg/kded5rc");
+    let lines: Vec<&str> = text.lines().filter(|l| !l.starts_with("# SPDX")).collect();
+    let mut modules = 0;
+    for (i, line) in lines.iter().enumerate() {
+        assert!(line.starts_with('#') || !line.contains('$'), "{line}");
+        if line.starts_with('[') {
+            modules += 1;
+            assert!(line.starts_with("[Module-") && line.ends_with(']'), "{line}");
+            assert!(i > 0 && lines[i - 1].starts_with("# "), "no reason: {line}");
+            assert_eq!(lines[i + 1], "autoload=false", "{line}");
+        } else {
+            assert!(
+                line.is_empty() || line.starts_with('#') || *line == "autoload=false",
+                "{line}"
+            );
+        }
+    }
+    assert_eq!(modules, 10);
+}

@@ -33,6 +33,10 @@ install: build
 install-data:
     install -Dm644 data/reika.desktop "{{destdir}}{{prefix}}/share/wayland-sessions/reika.desktop"
     install -Dm644 -t "{{destdir}}{{prefix}}/lib/systemd/user" data/units/*
+    install -Dm644 -t "{{destdir}}{{prefix}}/share/xdg-desktop-portal" data/portals/*
+    install -Dm644 -t "{{destdir}}{{prefix}}/share/reika/xdg-dark/gtk-3.0" data/xdg-dark/gtk-3.0/*
+    install -Dm644 -t "{{destdir}}{{prefix}}/share/reika/keyring" data/keyring/*
+    install -Dm644 -t "{{destdir}}{{prefix}}/share/reika/xdg" data/xdg/*
     install -Dm644 -t "{{destdir}}{{prefix}}/share/reika/comp" data/comp/*
     install -Dm644 -t "{{destdir}}{{prefix}}/share/reika/idle" data/idle/*
     install -Dm644 -t "{{destdir}}{{prefix}}/share/reika/waybar" data/waybar/*

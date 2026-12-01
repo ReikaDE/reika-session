@@ -9,6 +9,10 @@ use std::{
     collections::HashMap,
     path::Path,
     process::{Command, Stdio},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
     time::{Duration, Instant},
 };
 
@@ -16,6 +20,7 @@ use dbus::{
     arg::{RefArg, Variant},
     blocking::{Connection, Proxy, stdintf::org_freedesktop_dbus::Properties},
     channel::Channel,
+    message::MatchRule,
 };
 
 use crate::environment::{Changes, Values};
@@ -26,6 +31,10 @@ const STEP: Duration = Duration::from_millis(50);
 const SYSTEMD: &str = "org.freedesktop.systemd1";
 const MANAGER: &str = "org.freedesktop.systemd1.Manager";
 const UNIT: &str = "org.freedesktop.systemd1.Unit";
+const SECRETS_PATH: &str = "/org/freedesktop/secrets";
+const SECRET_SERVICE: &str = "org.freedesktop.Secret.Service";
+/// How long the Secret Service may take to answer.
+const SECRETS: Duration = Duration::from_secs(1);
 const NOTIFICATIONS: &str = "org.freedesktop.Notifications";
 
 type Property<'a> = (&'a str, Variant<Box<dyn RefArg>>);
@@ -49,6 +58,30 @@ type Job = (
     dbus::Path<'static>,
     dbus::Path<'static>,
 );
+
+fn secrets_error(error: dbus::Error) -> String {
+    // The message could have something secret in it.
+    format!("looking at the Secret Service: {}", error.name().unwrap_or("?"))
+}
+
+/// GNOME Keyring, or what is there instead.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Keyring {
+    Open,
+    Locked(Locked),
+    /// It has no default keyring.
+    Missing,
+    NotRunning,
+    KWallet,
+    Other,
+}
+
+/// A locked keyring, and the connection that has it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Locked {
+    owner: String,
+    path: dbus::Path<'static>,
+}
 
 /// Who has the Secret Service.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -239,44 +272,121 @@ impl Bus {
         unit.get(UNIT, "Id").ok()
     }
 
-    /// Who has the Secret Service now. **This never starts one:** it only
-    /// talks to the connection that has the name, and not to the name,
-    /// for which D-Bus could start GNOME Keyring.
-    pub fn secret_service(&self) -> Result<SecretService, String> {
+    /// The connection that has the Secret Service, and its program's name.
+    /// **This never starts one:** callers only talk to this connection and
+    /// not to the name, for which D-Bus could start GNOME Keyring.
+    fn secrets_owner(&self) -> Result<Option<(String, String)>, String> {
         const BUS: &str = "org.freedesktop.DBus";
-        const SERVICE: &str = "org.freedesktop.Secret.Service";
-        const COLLECTION: &str = "org.freedesktop.Secret.Collection";
-        let error = |e: dbus::Error| format!("looking at the Secret Service: {}", e.name().unwrap_or("?"));
-        let time = Duration::from_secs(1);
-        let bus = self.0.with_proxy(BUS, "/org/freedesktop/DBus", time);
+        let bus = self.0.with_proxy(BUS, "/org/freedesktop/DBus", SECRETS);
         let owner: Result<(String,), _> = bus.method_call(BUS, "GetNameOwner", ("org.freedesktop.secrets",));
         let owner = match owner {
             Ok((owner,)) => owner,
-            Err(e) if e.name() == Some("org.freedesktop.DBus.Error.NameHasNoOwner") => {
-                return Ok(SecretService::None);
-            }
-            Err(e) => return Err(error(e)),
+            Err(e) if e.name() == Some("org.freedesktop.DBus.Error.NameHasNoOwner") => return Ok(None),
+            Err(e) => return Err(secrets_error(e)),
         };
         let (pid,): (u32,) = bus
             .method_call(BUS, "GetConnectionUnixProcessID", (&owner,))
-            .map_err(error)?;
-        let program = std::fs::read_link(format!("/proc/{pid}/exe"));
-        let program = program.map_err(|e| format!("the Secret Service's program: {e}"))?;
+            .map_err(secrets_error)?;
+        let program = match std::fs::read_link(format!("/proc/{pid}/exe")) {
+            Ok(program) => program,
+            // It has just ended, and its name will be free.
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(format!("the Secret Service's program: {e}")),
+        };
         // Also if it was updated while it runs.
         let name = program.file_name().unwrap_or_default().to_string_lossy();
-        if name.trim_end_matches(" (deleted)") != "ksecretd" {
-            return Ok(SecretService::Other);
+        let name = name.trim_end_matches(" (deleted)").to_string();
+        Ok(Some((owner, name)))
+    }
+
+    /// The default collection, if there is one, and whether it is locked.
+    fn default_collection(&self, owner: &str) -> Result<Option<(dbus::Path<'static>, bool)>, String> {
+        let service = self.0.with_proxy(owner, SECRETS_PATH, SECRETS);
+        let (path,): (dbus::Path<'static>,) = service
+            .method_call(SECRET_SERVICE, "ReadAlias", ("default",))
+            .map_err(secrets_error)?;
+        if &*path == "/" {
+            return Ok(None);
         }
-        let service = self.0.with_proxy(&owner, "/org/freedesktop/secrets", time);
-        let (default,): (dbus::Path,) = service
-            .method_call(SERVICE, "ReadAlias", ("default",))
-            .map_err(error)?;
-        if &*default == "/" {
-            return Ok(SecretService::KWallet { open: false });
+        let collection = self.0.with_proxy(owner, &path, SECRETS);
+        let locked = collection.get("org.freedesktop.Secret.Collection", "Locked");
+        Ok(Some((path, locked.map_err(secrets_error)?)))
+    }
+
+    /// Who has the Secret Service now, and whether KWallet is open.
+    pub fn secret_service(&self) -> Result<SecretService, String> {
+        Ok(match self.secrets_owner()? {
+            None => SecretService::None,
+            Some((owner, name)) if name == "ksecretd" => {
+                let collection = self.default_collection(&owner)?;
+                let open = collection.is_some_and(|(_, locked)| !locked);
+                SecretService::KWallet { open }
+            }
+            Some(_) => SecretService::Other,
+        })
+    }
+
+    /// Whether GNOME Keyring can be used now.
+    pub fn keyring(&self) -> Result<Keyring, String> {
+        Ok(match self.secrets_owner()? {
+            None => Keyring::NotRunning,
+            Some((_, name)) if name == "ksecretd" => Keyring::KWallet,
+            Some((owner, name)) if name == "gnome-keyring-daemon" => match self.default_collection(&owner)? {
+                None => Keyring::Missing,
+                Some((_, false)) => Keyring::Open,
+                Some((path, true)) => Keyring::Locked(Locked { owner, path }),
+            },
+            Some(_) => Keyring::Other,
+        })
+    }
+
+    /// Asks for the password of a locked keyring, and waits for the answer
+    /// until `end`. Only looking again shows whether it is unlocked.
+    pub fn unlock(&self, locked: &Locked, end: Instant) -> Result<(), String> {
+        const PROMPT: &str = "org.freedesktop.Secret.Prompt";
+        let service = self.0.with_proxy(&*locked.owner, SECRETS_PATH, SECRETS);
+        let (_, prompt): (Vec<dbus::Path<'static>>, dbus::Path<'static>) = service
+            .method_call(SECRET_SERVICE, "Unlock", (vec![locked.path.clone()],))
+            .map_err(secrets_error)?;
+        if &*prompt == "/" {
+            return Ok(());
         }
-        let collection = self.0.with_proxy(&owner, default, time);
-        let locked: bool = collection.get(COLLECTION, "Locked").map_err(error)?;
-        Ok(SecretService::KWallet { open: !locked })
+        let done = Arc::new(AtomicBool::new(false));
+        let completed = done.clone();
+        // Before it is shown, so that no answer is missed.
+        let rule = MatchRule::new_signal(PROMPT, "Completed")
+            .with_sender(locked.owner.clone())
+            .with_path(prompt.clone());
+        let token = self
+            .0
+            .add_match(rule, move |_: (), _, _| {
+                completed.store(true, Ordering::Relaxed);
+                false
+            })
+            .map_err(secrets_error)?;
+        let shown = self.0.with_proxy(&*locked.owner, &prompt, SECRETS);
+        let mut result = shown
+            .method_call::<(), _, _, _>(PROMPT, "Prompt", ("",))
+            .map_err(secrets_error);
+        while result.is_ok() && !done.load(Ordering::Relaxed) {
+            result = match self.0.process(Duration::from_millis(200)) {
+                Err(e) => Err(secrets_error(e)),
+                Ok(_) if done.load(Ordering::Relaxed) => Ok(()),
+                Ok(_) if Instant::now() >= end => {
+                    let _ = shown.method_call::<(), _, _, _>(PROMPT, "Dismiss", ());
+                    Err("no answer in time".into())
+                }
+                Ok(_) => match self.secrets_owner() {
+                    Ok(Some((owner, _))) if owner == locked.owner => Ok(()),
+                    Ok(_) => Err("it ended".into()),
+                    Err(e) => Err(e),
+                },
+            };
+        }
+        if !done.load(Ordering::Relaxed) {
+            let _ = self.0.remove_match(token);
+        }
+        result
     }
 
     /// Forgets that units failed, and how often they were started.
@@ -318,15 +428,27 @@ impl Bus {
 
 /// Runs `loginctl`, for at most `CALL`.
 fn loginctl(arguments: &[&str]) -> Result<String, String> {
-    let mut child = Command::new("loginctl")
+    output("loginctl", arguments, CALL)
+}
+
+/// Whether the user prefers dark programs. Not if that cannot be found out
+/// quickly, such as without GTK's settings.
+pub fn prefers_dark() -> bool {
+    let arguments = ["get", "org.gnome.desktop.interface", "color-scheme"];
+    output("gsettings", &arguments, Duration::from_secs(1)).is_ok_and(|v| v.trim() == "'prefer-dark'")
+}
+
+/// What a program prints, which must be less than a pipe holds.
+fn output(program: &str, arguments: &[&str], time: Duration) -> Result<String, String> {
+    let mut child = Command::new(program)
         .args(arguments)
         .env("LC_ALL", "C")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .spawn()
-        .map_err(|e| format!("loginctl: {e}"))?;
-    let end = Instant::now() + CALL;
+        .map_err(|e| format!("{program}: {e}"))?;
+    let end = Instant::now() + time;
     loop {
         match child.try_wait() {
             Ok(Some(_)) => break,
@@ -334,15 +456,14 @@ fn loginctl(arguments: &[&str]) -> Result<String, String> {
             _ => {
                 let _ = child.kill();
                 let _ = child.wait();
-                return Err("loginctl did not answer".into());
+                return Err(format!("{program} did not answer"));
             }
         }
     }
-    // What it prints here is far less than a pipe holds.
-    let output = child.wait_with_output().map_err(|e| format!("loginctl: {e}"))?;
+    let output = child.wait_with_output().map_err(|e| format!("{program}: {e}"))?;
     match output.status.success() {
         true => Ok(String::from_utf8_lossy(&output.stdout).into_owned()),
-        false => Err(format!("loginctl failed ({})", output.status)),
+        false => Err(format!("{program} failed ({})", output.status)),
     }
 }
 

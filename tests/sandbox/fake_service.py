@@ -4,7 +4,12 @@
 
 secrets         A Secret Service. Its wallet is open while /tmp/wallet-open
                 exists. reika-session goes by the program's file, so the
-                tests run this with a copy of Python named ksecretd.
+                tests run this with a copy of Python named ksecretd, or
+                gnome-keyring-daemon. /tmp/prompt-answer is what becomes of
+                its prompt: unlock, early (before the call returns), cancel,
+                lies (it says that it unlocked, and did not), or end.
+                Otherwise, it is never answered. It writes what is asked of
+                it to /tmp/prompts.
 silent          One that does not answer.
 notifications   Writes notifications to /tmp/notifications."""
 
@@ -20,6 +25,9 @@ from gi.repository import Gio, GLib  # noqa: E402
 XML = """<node>
 <interface name="org.freedesktop.Secret.Service">
   <method name="ReadAlias"><arg type="s" direction="in"/><arg type="o" direction="out"/></method>
+  <method name="Unlock">
+    <arg type="ao" direction="in"/><arg type="ao" direction="out"/><arg type="o" direction="out"/>
+  </method>
 </interface>
 <interface name="org.freedesktop.Secret.Collection">
   <property name="Locked" type="b" access="read"/>
@@ -32,9 +40,29 @@ XML = """<node>
   </method>
   <method name="CloseNotification"><arg type="u" direction="in"/></method>
 </interface>
+<interface name="org.freedesktop.Secret.Prompt">
+  <method name="Prompt"><arg type="s" direction="in"/></method>
+  <method name="Dismiss"/>
+  <signal name="Completed"><arg type="b"/><arg type="v"/></signal>
+</interface>
 </node>"""
 WALLET = "/org/freedesktop/secrets/collection/kdewallet"
+PROMPT = "/org/freedesktop/secrets/prompt/1"
 kind = sys.argv[1]
+
+
+def prompt_done(dismissed):
+    value = GLib.Variant("(bv)", (dismissed, GLib.Variant("s", "")))
+    bus.emit_signal(None, PROMPT, "org.freedesktop.Secret.Prompt", "Completed", value)
+
+
+def answer(how):
+    if how in ("unlock", "early"):
+        open("/tmp/wallet-open", "w").close()
+    if how == "end":
+        os._exit(0)
+    if how:
+        prompt_done(how == "cancel")
 
 
 def call(_connection, _sender, _path, _interface, method, arguments, invocation):
@@ -43,6 +71,20 @@ def call(_connection, _sender, _path, _interface, method, arguments, invocation)
     if method == "ReadAlias":
         path = WALLET if not os.path.exists("/tmp/wallet-none") else "/"
         invocation.return_value(GLib.Variant("(o)", (path,)))
+    elif method == "Unlock":
+        invocation.return_value(GLib.Variant("(aoo)", ([], PROMPT)))
+    elif method in ("Prompt", "Dismiss"):
+        with open("/tmp/prompts", "a") as f:
+            f.write(f"{method}\n")
+        try:
+            how = open("/tmp/prompt-answer").read() if method == "Prompt" else ""
+        except FileNotFoundError:
+            how = ""
+        if how == "early":
+            answer(how)
+        else:
+            GLib.timeout_add(200, answer, how)
+        invocation.return_value(None)
     elif method == "Notify":
         _app, _replaces, _icon, title, body, *_ = arguments.unpack()
         with open("/tmp/notifications", "a") as f:
@@ -64,6 +106,7 @@ if kind == "notifications":
 else:
     bus.register_object("/org/freedesktop/secrets", info.interfaces[0], call, None, None)
     bus.register_object(WALLET, info.interfaces[1], None, get, None)
+    bus.register_object(PROMPT, info.interfaces[3], call, None, None)
     name = "org.freedesktop.secrets"
 Gio.bus_own_name_on_connection(bus, name, Gio.BusNameOwnerFlags.NONE, None, lambda *_: os._exit(1))
 GLib.MainLoop().run()

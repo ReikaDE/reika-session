@@ -5,8 +5,10 @@
 
 mod bus;
 mod control;
+mod entries;
 mod environment;
 mod files;
+mod keyring;
 mod logout;
 mod programs;
 mod scope;
@@ -30,6 +32,8 @@ Commands:
   logout --cancel    Do not log out after all
   logout --now       Log out, also if programs still wait for an answer
   run -- COMMAND...  Start a program that ends at logout
+  keyring -- COMMAND...
+                     Start a program, but only if GNOME Keyring is unlocked
   cleanup            Put everything back after a session that crashed
   --dry-run          Say what a start would do, and change nothing
   -h, --help         Show this help
@@ -42,6 +46,9 @@ fn main() {
     // A program's arguments may not be UTF-8.
     if let ["run", "--", ..] = words.as_slice() {
         std::process::exit(scope::run(&arguments[2..]));
+    }
+    if let ["keyring", "--", ..] = words.as_slice() {
+        std::process::exit(keyring::run(&arguments[2..]));
     }
     let command = if words.len() == arguments.len() {
         words.as_slice()

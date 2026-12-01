@@ -63,13 +63,21 @@ fn move_to_scope(program: &OsString) -> Result<(), String> {
 /// Becomes the program, with or without a scope. Only returns if that
 /// fails, with the status that shells use.
 pub fn run(command: &[OsString]) -> i32 {
-    let [program, arguments @ ..] = command else {
+    let [program, ..] = command else {
         eprintln!("reika-session: run needs a command");
         return 2;
     };
     if let Err(e) = move_to_scope(program) {
         log(&format!("starting a program without a scope: {e}"));
     }
+    become_program(command)
+}
+
+/// Only returns if that fails, with the status that shells use.
+pub fn become_program(command: &[OsString]) -> i32 {
+    let [program, arguments @ ..] = command else {
+        return 2;
+    };
     let error = Command::new(program).args(arguments).exec();
     eprintln!("reika-session: {}: {error}", program.to_string_lossy());
     if error.kind() == std::io::ErrorKind::NotFound {

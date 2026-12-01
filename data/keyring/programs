@@ -1,0 +1,45 @@
+# SPDX-FileCopyrightText: 2026 ReikaDE contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# Programs whose passwords or cookies need the keyring. Reika starts their
+# menu entries and links only if it is unlocked. One program on each line:
+# its file name, or its menu entry's without ".desktop". After that, what it
+# needs to be started with. Changes count from the next login.
+#
+# Your own list is ~/.config/reika/keyring-programs. It is used as well, and
+# for a program in both, yours counts.
+
+# Browsers find the keyring by themselves. Another option here could change
+# where their key is.
+brave
+brave-browser
+brave-origin
+chromium
+chromium-browser
+google-chrome
+google-chrome-beta
+google-chrome-stable
+google-chrome-unstable
+microsoft-edge
+microsoft-edge-beta
+microsoft-edge-dev
+microsoft-edge-stable
+opera
+ungoogled-chromium
+vivaldi
+vivaldi-stable
+com.brave.Browser
+com.google.Chrome
+com.microsoft.Edge
+com.vivaldi.Vivaldi
+org.chromium.Chromium
+
+# Electron programs do not know Reika, and would not use the keyring.
+claude-desktop --password-store=gnome-libsecret
+code --password-store=gnome-libsecret
+discord --password-store=gnome-libsecret
+element-desktop --password-store=gnome-libsecret
+obsidian --password-store=gnome-libsecret
+signal-desktop --password-store=gnome-libsecret
+slack --password-store=gnome-libsecret
+vesktop --password-store=gnome-libsecret

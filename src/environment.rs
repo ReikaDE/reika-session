@@ -22,6 +22,8 @@ pub type Changes = BTreeMap<String, Option<String>>;
 pub const DESKTOP: &str = "Reika";
 /// Settings that only Reika's session reads, such as its `kded5rc`.
 pub const CONFIG_DIR: &str = "/usr/share/reika/xdg";
+/// The same, for users who prefer dark.
+pub const DARK_DIR: &str = "/usr/share/reika/xdg-dark";
 
 /// Belongs to one login, service, or terminal.
 const OF_ONE_LOGIN: &[&str] = &[
@@ -98,6 +100,20 @@ pub fn readable(variables: impl IntoIterator<Item = (OsString, OsString)>) -> (V
     (values, others)
 }
 
+/// What a session has found out, for all of its settings.
+#[derive(Debug, Clone, Default)]
+pub struct Found {
+    /// Whether the user prefers dark.
+    pub dark: bool,
+    /// The folder of changed menu entries, if there are any.
+    pub data_dir: Option<String>,
+}
+
+/// The user's `XDG_DATA_DIRS`.
+pub fn data_dirs<'a>(login: &'a Values, manager: &'a Values) -> Option<&'a str> {
+    own("XDG_DATA_DIRS", login, manager).map(String::as_str)
+}
+
 /// The user's own value: not an empty one, which programs take as unset.
 fn own<'a>(name: &str, login: &'a Values, manager: &'a Values) -> Option<&'a String> {
     let find = |values: &'a Values| values.get(name).filter(|v| !v.is_empty());
@@ -105,21 +121,20 @@ fn own<'a>(name: &str, login: &'a Values, manager: &'a Values) -> Option<&'a Str
 }
 
 /// What only Reika's session sets, for its services and its programs.
-fn own_settings(login: &Values, manager: &Values) -> Values {
+fn own_settings(login: &Values, manager: &Values, found: &Found) -> Values {
     let dirs = own("XDG_CONFIG_DIRS", login, manager).map_or("/etc/xdg", String::as_str);
     // Plasma's own defaults, if it left them there.
-    let others = |dir: &&str| !dir.is_empty() && *dir != CONFIG_DIR && !dir.ends_with("/kdedefaults");
-    let dirs: Vec<&str> = [CONFIG_DIR]
-        .into_iter()
-        .chain(dirs.split(':').filter(others))
-        .collect();
-    let dirs = if dirs.len() == 1 {
-        vec![CONFIG_DIR, "/etc/xdg"]
-    } else {
-        dirs
+    let others = |dir: &&str| {
+        !dir.is_empty() && ![CONFIG_DIR, DARK_DIR].contains(dir) && !dir.ends_with("/kdedefaults")
     };
+    let mut others: Vec<&str> = dirs.split(':').filter(others).collect();
+    if others.is_empty() {
+        others.push("/etc/xdg");
+    }
+    let ours = [CONFIG_DIR].into_iter().chain(found.dark.then_some(DARK_DIR));
+    let dirs: Vec<&str> = ours.chain(others).collect();
     let theme = own("QT_QPA_PLATFORMTHEME", login, manager).cloned();
-    Values::from([
+    let mut settings = Values::from([
         ("XDG_CURRENT_DESKTOP".into(), DESKTOP.into()),
         ("XDG_SESSION_TYPE".into(), "wayland".into()),
         ("XDG_CONFIG_DIRS".into(), dirs.join(":")),
@@ -127,7 +142,14 @@ fn own_settings(login: &Values, manager: &Values) -> Values {
             "QT_QPA_PLATFORMTHEME".into(),
             theme.unwrap_or_else(|| "xdgdesktopportal".into()),
         ),
-    ])
+    ]);
+    if let Some(ours) = &found.data_dir {
+        let dirs = data_dirs(login, manager).unwrap_or("/usr/local/share:/usr/share");
+        let others = dirs.split(':').filter(|d| !d.is_empty() && d != ours);
+        let dirs: Vec<&str> = [ours.as_str()].into_iter().chain(others).collect();
+        settings.insert("XDG_DATA_DIRS".into(), dirs.join(":"));
+    }
+    settings
 }
 
 /// What to change in the compositor's environment. It keeps what belongs to
@@ -135,6 +157,7 @@ fn own_settings(login: &Values, manager: &Values) -> Values {
 pub fn for_compositor<'a>(
     login: &Values,
     manager: &Values,
+    found: &Found,
     names: impl IntoIterator<Item = &'a OsStr>,
 ) -> Changes {
     let names = names.into_iter().filter_map(OsStr::to_str);
@@ -142,14 +165,14 @@ pub fn for_compositor<'a>(
         .filter(|name| foreign(name))
         .map(|name| (name.into(), None))
         .collect();
-    let own = own_settings(login, manager).into_iter();
+    let own = own_settings(login, manager, found).into_iter();
     changes.extend(own.map(|(name, value)| (name, Some(value))));
     changes
 }
 
 /// What to change in the environment of the user's systemd. `report` is
 /// what the compositor sets and unsets for programs.
-pub fn for_manager(login: &Values, manager: &Values, report: &Changes) -> Changes {
+pub fn for_manager(login: &Values, manager: &Values, found: &Found, report: &Changes) -> Changes {
     let passed = |name: &&String| {
         let name = name.as_str();
         !manager.contains_key(name)
@@ -164,7 +187,7 @@ pub fn for_manager(login: &Values, manager: &Values, report: &Changes) -> Change
         .collect();
     let login_values = login.iter().filter(|(name, _)| passed(name));
     changes.extend(login_values.map(|(name, value)| (name.clone(), Some(value.clone()))));
-    let own = own_settings(login, manager).into_iter();
+    let own = own_settings(login, manager, found).into_iter();
     changes.extend(own.map(|(name, value)| (name, Some(value))));
     changes.extend(report.clone());
     changes.retain(|name, value| manager.get(name) != value.as_ref());
@@ -233,7 +256,7 @@ mod tests {
         login.insert("KDE_FULL_SESSION".into(), "true".into());
         login.insert("PLASMA_USE_QT_SCALING".into(), "1".into());
         let manager = values(&[("PATH", "/manager")]);
-        let changes = for_manager(&login, &manager, &report());
+        let changes = for_manager(&login, &manager, &Found::default(), &report());
         let expected: Changes = [
             ("LANG", Some("ja_JP.UTF-8")),
             ("ODD", Some(odd)),
@@ -278,7 +301,7 @@ mod tests {
             ("XAUTHORITY", "/run/x"),
             ("XDG_CONFIG_DIRS", "/home/a/.config/kdedefaults:/etc/xdg"),
         ]);
-        let changes = for_manager(&Values::new(), &manager, &report());
+        let changes = for_manager(&Values::new(), &manager, &Found::default(), &report());
         let mut after = manager.clone();
         apply(&changes, &mut after);
         let expected = values(&[
@@ -294,7 +317,7 @@ mod tests {
 
     #[test]
     fn the_login_screens_names_do_not_matter() {
-        let reference = for_manager(&Values::new(), &Values::new(), &report());
+        let reference = for_manager(&Values::new(), &Values::new(), &Found::default(), &report());
         for login in [
             values(&[("DESKTOP_SESSION", "reika"), ("XDG_SESSION_DESKTOP", "reika")]),
             values(&[
@@ -304,13 +327,56 @@ mod tests {
                 ("XDG_CURRENT_DESKTOP", "Reika"),
             ]),
         ] {
-            assert_eq!(for_manager(&login, &Values::new(), &report()), reference);
+            assert_eq!(
+                for_manager(&login, &Values::new(), &Found::default(), &report()),
+                reference
+            );
             let names: Vec<OsString> = login.keys().map(Into::into).collect();
             let names = names.iter().map(OsString::as_os_str);
-            let changes = for_compositor(&login, &Values::new(), names);
+            let changes = for_compositor(&login, &Values::new(), &Found::default(), names);
             assert_eq!(changes["DESKTOP_SESSION"], None);
             assert_eq!(changes["XDG_SESSION_DESKTOP"], None);
             assert!(!changes.contains_key("XDG_SESSION_CLASS"));
+        }
+    }
+
+    #[test]
+    fn the_dark_folder_is_only_there_for_dark() {
+        let both = format!("{CONFIG_DIR}:{DARK_DIR}:/a");
+        for old in ["/a", both.as_str(), "/home/u/.config/kdedefaults:/a"] {
+            let manager = values(&[("XDG_CONFIG_DIRS", old)]);
+            for (dark, dirs) in [(true, both.clone()), (false, format!("{CONFIG_DIR}:/a"))] {
+                let found = Found { dark, data_dir: None };
+                let mut services = manager.clone();
+                apply(
+                    &for_manager(&Values::new(), &manager, &found, &report()),
+                    &mut services,
+                );
+                assert_eq!(services["XDG_CONFIG_DIRS"], dirs, "{old}");
+                let changes = for_compositor(&Values::new(), &manager, &found, []);
+                assert_eq!(changes["XDG_CONFIG_DIRS"], Some(dirs), "{old}");
+            }
+        }
+    }
+
+    #[test]
+    fn menu_entries_come_first_and_only_once() {
+        let found = Found {
+            dark: false,
+            data_dir: Some("/run/r".into()),
+        };
+        for (old, new) in [
+            ("", "/run/r:/usr/local/share:/usr/share"),
+            ("/a:/b", "/run/r:/a:/b"),
+            ("/a:/run/r:/b", "/run/r:/a:/b"),
+        ] {
+            let manager = values(&[("XDG_DATA_DIRS", old)]);
+            let changes = for_manager(&Values::new(), &manager, &found, &report());
+            assert_eq!(changes["XDG_DATA_DIRS"], Some(new.into()), "{old}");
+            let changes = for_compositor(&Values::new(), &manager, &found, []);
+            assert_eq!(changes["XDG_DATA_DIRS"], Some(new.into()), "{old}");
+            let changes = for_manager(&Values::new(), &manager, &Found::default(), &report());
+            assert!(!changes.contains_key("XDG_DATA_DIRS"));
         }
     }
 
@@ -331,9 +397,15 @@ mod tests {
             ),
         ] {
             let mut services = manager.clone();
-            apply(&for_manager(login, manager, &report()), &mut services);
+            apply(
+                &for_manager(login, manager, &Found::default(), &report()),
+                &mut services,
+            );
             let mut programs = login.clone();
-            apply(&for_compositor(login, manager, []), &mut programs);
+            apply(
+                &for_compositor(login, manager, &Found::default(), []),
+                &mut programs,
+            );
             for after in [services, programs] {
                 assert_eq!(after["QT_QPA_PLATFORMTHEME"], theme);
                 assert_eq!(after["XDG_CONFIG_DIRS"], dirs);
@@ -351,7 +423,7 @@ mod tests {
             ("DISPLAY", ":7"),
         ]);
         let login = values(&[("LANG", "C"), ("TERM", "linux")]);
-        let changes = for_manager(&login, &earlier, &report());
+        let changes = for_manager(&login, &earlier, &Found::default(), &report());
         let before = before(&changes, &earlier);
         let mut manager = earlier.clone();
 
@@ -367,7 +439,7 @@ mod tests {
     #[test]
     fn what_others_changed_meanwhile_stays() {
         let earlier = values(&[("DISPLAY", ":7"), ("SAME", "1")]);
-        let changes = for_manager(&values(&[("LANG", "C")]), &earlier, &report());
+        let changes = for_manager(&values(&[("LANG", "C")]), &earlier, &Found::default(), &report());
         let before = before(&changes, &earlier);
         let mut manager = earlier.clone();
         apply(&changes, &mut manager);

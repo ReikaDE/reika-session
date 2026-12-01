@@ -8,6 +8,7 @@
 //! - `reika-session.json` is what a cleanup needs. It is written before
 //!   anything changes, and removed when everything is as before. It has
 //!   values of variables, so only the user can read it.
+//! - `reika-data` has changed menu entries (`entries`).
 //! - `reika-session.sock` takes the commands of `reika-session logout`.
 
 use std::{
@@ -71,6 +72,10 @@ impl Files {
 
     pub fn socket(&self) -> PathBuf {
         self.dir.join("reika-session.sock")
+    }
+
+    pub fn data_dir(&self) -> PathBuf {
+        self.dir.join("reika-data")
     }
 
     fn state(&self) -> PathBuf {

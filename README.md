@@ -98,6 +98,30 @@ also `tmux` and long jobs in a terminal. To keep one: `loginctl
 enable-linger`, and start it with `systemd-run --user`. Keys that also work
 while locked start their programs without this.
 
+## Browsers, Electron programs, and the keyring
+
+A browser that starts without its key makes a new one, and **can lose its
+cookies and passwords for good.** So in Reika, menu entries and links of the
+programs in `/usr/share/reika/keyring/programs` go through `reika-session
+keyring`. It starts them only if GNOME Keyring is running and unlocked. A
+locked one asks for its password, and if you cancel that, the program does
+not start. A notification says why. It never starts a password service.
+
+- Add programs in `~/.config/reika/keyring-programs`, in the same form.
+  Changes to it, and newly installed programs, count from the next login.
+- **Where KWallet is used, none of them start this way,** as it cannot be
+  checked yet. Do not use a profile in both KDE and Reika.
+- **Not checked:** your own menu entries (`~/.local/share/applications`,
+  such as a browser's web apps; the session's log names those that start a
+  listed program), autostart, terminals, programs that start one directly,
+  programs that are not on the list, and other scripts that start one. The
+  keyring can also be locked right after the check. **This lowers the risk
+  and does not remove it.**
+
+The portals' programs are in `reika-portals.conf`. GTK 3 programs, such as
+the file picker, are dark if you prefer dark (`gsettings set
+org.gnome.desktop.interface color-scheme prefer-dark`), from the next login.
+
 ## Installing
 
 On Arch Linux, build the packages `reika-theme`, `reika-comp`, and

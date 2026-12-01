@@ -1010,12 +1010,15 @@ def case_autostart():
 
 
 def spring_the_trap():
-    """It must work, or that it was never sprung would show nothing."""
-    run("busctl", "--user", "--timeout=2", "call", "org.freedesktop.secrets", "/", "org.x", "Y", check=False)
-    wait("the trap", lambda: (TMP / "trap").exists())
-    # D-Bus gives up on it, and can start it again.
-    time.sleep(1)
-    (TMP / "trap").unlink()
+    """It must work, also right after it was sprung, or that it was never
+    sprung would show nothing."""
+    bus = "busctl --user --timeout=2 call org.freedesktop.DBus /org/freedesktop/DBus org.freedesktop.DBus".split()
+    for _ in range(2):
+        run(*bus, "StartServiceByName", "su", "org.freedesktop.secrets", "0", check=False)
+        wait("the trap", lambda: (TMP / "trap").exists(), 3)
+        free = [*bus, "NameHasOwner", "s", "org.freedesktop.secrets"]
+        wait("its end", lambda: "false" in run(*free).stdout)
+        (TMP / "trap").unlink()
 
 
 def case_wallet():
@@ -1138,6 +1141,206 @@ def case_real_kwallet():
     assert environment() == baseline
 
 
+def case_portal_choices():
+    """The real portal with Reika's file, also if others' backends are
+    installed. It says what it chose, and then cannot start them here."""
+    portal = "/usr/lib/xdg-desktop-portal"
+    backends = {"gtk", "wlr"}
+    installed = {path.stem for path in pathlib.Path("/usr/share/xdg-desktop-portal/portals").glob("*.portal")}
+    if not os.path.exists(portal) or not backends <= installed:
+        return f"skipped: not all of {portal} and {sorted(backends)}"
+    home = pathlib.Path.home() / ".local/share/xdg-desktop-portal"
+    home.mkdir(parents=True, exist_ok=True)
+    shutil.copy("/data/portals/reika-portals.conf", home)
+    log = TMP / "portal.log"
+    try:
+        with open(log, "w") as out:
+            env = {**os.environ, "XDG_CURRENT_DESKTOP": "Reika"}
+            process = subprocess.Popen([portal, "-v", "-r"], env=env, stdout=out, stderr=out)
+            try:
+                chosen = "Using wlr.portal for org.freedesktop.impl.portal.Screenshot"
+                wait("its choices", lambda: chosen in log.read_text(), 20)
+                time.sleep(1)
+            finally:
+                process.kill()
+                process.wait()
+        found = re.findall(r"Using (\S+)\.portal for org\.freedesktop\.impl\.portal\.(\w+)", log.read_text())
+    finally:
+        shutil.rmtree(home)
+    chosen = {interface: backend for backend, interface in found}
+    assert len(chosen) == len(set(found)), found
+    assert set(chosen.values()) == backends, chosen
+    assert {i for i, backend in chosen.items() if backend == "wlr"} == {"ScreenCast", "Screenshot"}, chosen
+    assert {"FileChooser", "Settings", "Notification", "Inhibit"} <= set(chosen), chosen
+    assert "Secret" not in chosen, chosen
+    others = sorted(installed - backends)
+    return f"ok (also installed: {' '.join(others) or 'none'})"
+
+
+def keyring(*program, **more):
+    """Starts a program by `reika-session keyring`."""
+    env = {**LOGIN, "REIKA_SESSION_PROMPT_SECONDS": "2", **more}
+    return subprocess.run([SESSION, "keyring", "--", *program], env=env, cwd="/tmp", capture_output=True, text=True, timeout=30)
+
+
+def case_keyring():
+    """A program only starts if GNOME Keyring is there and unlocked, and
+    nothing is started to find out."""
+    spring_the_trap()
+    notes = subprocess.Popen(["/usr/bin/python3", "-I", "/sandbox/fake_service.py", "notifications"])
+    owner = "busctl --user call org.freedesktop.DBus /org/freedesktop/DBus org.freedesktop.DBus NameHasOwner s"
+    wait("notifications", lambda: "true" in run(*owner.split(), "org.freedesktop.Notifications").stdout)
+    daemon = "gnome-keyring-daemon"
+    # Kind, program, open, no keyring, the prompt's answer; whether it
+    # starts, what it says, what is asked, and the time that it may take.
+    situations = [
+        (None, None, False, False, None, False, "not running", "", 2),
+        ("secrets", "ksecretd", True, False, None, False, "KWallet", "", 2),
+        ("secrets", "ksecretd", False, False, "unlock", False, "KWallet", "", 2),
+        ("secrets", "other-secrets", True, False, None, False, "Another program", "", 2),
+        ("silent", daemon, True, False, None, False, "looking at the Secret Service", "", 4),
+        ("secrets", daemon, True, True, None, False, "no keyring yet", "", 2),
+        ("secrets", daemon, True, False, None, True, "", "", 2),
+        ("secrets", daemon, False, False, "unlock", True, "", "Prompt\n", 3),
+        ("secrets", daemon, False, False, "early", True, "", "Prompt\n", 3),
+        ("secrets", daemon, False, False, "cancel", False, "is locked", "Prompt\n", 3),
+        ("secrets", daemon, False, False, "lies", False, "is locked", "Prompt\n", 3),
+        ("secrets", daemon, False, False, "end", False, "not running", "Prompt\n", 1.5),
+        ("secrets", daemon, False, False, None, False, "is locked", "Prompt\nDismiss\n", 5),
+    ]
+    code = "import os, sys; open('/tmp/p', 'w').write(repr([sys.argv[1:], os.getcwd(), os.environ['X']]))"
+    program = ["/usr/bin/python3", "-Ic", code, "a b", "", "--", "%U"]
+    try:
+        for kind, name, is_open, none, prompt, starts, says, asked, limit in situations:
+            what = (kind, name, is_open, none, prompt)
+            for file in ("wallet-open", "wallet-none", "prompt-answer", "prompts", "p", "notifications"):
+                (TMP / file).unlink(missing_ok=True)
+            if is_open:
+                (TMP / "wallet-open").touch()
+            if none:
+                (TMP / "wallet-none").touch()
+            if prompt:
+                (TMP / "prompt-answer").write_text(prompt)
+            service = secrets(kind, name) if kind else None
+            try:
+                began = time.monotonic()
+                done = keyring(*program, X="1")
+                took = time.monotonic() - began
+            finally:
+                if service:
+                    service.kill()
+                    service.wait()
+            assert (TMP / "p").exists() == starts, (what, done)
+            assert done.returncode == (0 if starts else 126), (what, done)
+            assert says in done.stderr and bool(done.stderr) != starts, (what, done)
+            assert text("prompts") == asked, (what, text("prompts"))
+            assert took < limit, (what, took)
+            if starts:
+                assert text("p") == repr([program[3:], "/tmp", "1"]), what
+                assert not text("notifications"), what
+            else:
+                assert text("notifications").startswith("python3 was not started|"), what
+                assert says in text("notifications"), what
+            wait("no Secret Service", lambda: "false" in run(*owner.split(), "org.freedesktop.secrets").stdout)
+            assert not (TMP / "trap").exists(), what
+        # From a menu entry that could not be read.
+        (TMP / "notifications").unlink()
+        assert keyring().returncode == 126
+        assert "cannot check" in text("notifications")
+        no_bus = keyring(*program, X="1", XDG_RUNTIME_DIR="/tmp")
+        assert no_bus.returncode == 126, no_bus
+        spring_the_trap()
+    finally:
+        notes.kill()
+        notes.wait()
+
+
+def case_keyring_entries():
+    """Menu entries and links go through it, only in the session. Also
+    those that are installed here, as GLib finds them."""
+    baseline = environment()
+    share, home = TMP / "share/applications", pathlib.Path.home()
+    share.mkdir(parents=True, exist_ok=True)
+    own = home / ".local/share/applications"
+    own.mkdir(parents=True, exist_ok=True)
+    browser = TMP / "test-browser"
+    browser.write_text('#!/bin/sh\necho "$@" > /tmp/browsed\n')
+    browser.chmod(0o755)
+    entry = f"[Desktop Entry]\nType=Application\nName=Test\nExec={browser} %u\nMimeType=x-scheme-handler/reika-test;\n"
+    (share / "browser.desktop").write_text(entry)
+    (share / "mine.desktop").write_text(entry)
+    (own / "mine.desktop").write_text(entry)
+    (home / ".config").mkdir(exist_ok=True)
+    mimeapps = home / ".config/mimeapps.list"
+    mimeapps.write_text("[Default Applications]\nx-scheme-handler/reika-test=browser.desktop\n")
+    programs = TMP / "programs"
+    listed = pathlib.Path("/data/keyring/programs").read_text()
+    programs.write_text(f"{listed}\ntest-browser --option\n")
+    login = {**LOGIN, "XDG_DATA_DIRS": "/tmp/share:/usr/share", "REIKA_SESSION_KEYRING_PROGRAMS": str(programs)}
+    look = (
+        "import gi, sys; gi.require_version('GioUnix', '2.0')\n"
+        "from gi.repository import Gio, GioUnix\n"
+        "for i in sys.argv[1:]:\n"
+        "    print(GioUnix.DesktopAppInfo.new(i + '.desktop').get_commandline())\n"
+        "print(Gio.AppInfo.get_default_for_uri_scheme('reika-test').get_commandline())\n"
+    )
+    names = [line.split()[0] for line in listed.splitlines() if line and not line.startswith("#")]
+    real = []
+    for path in sorted(pathlib.Path("/usr/share/applications").glob("*.desktop")):
+        commands = re.findall(r"(?m)^Exec=(\S+)", path.read_text(errors="replace"))
+        if any(pathlib.Path(c.strip('"')).name in names for c in commands):
+            real.append(path.stem)
+    folder = RUNTIME / "reika-data"
+    try:
+        for crash in (False, True):
+            reset()
+            (TMP / "browsed").unlink(missing_ok=True)
+            process = start(login)
+            now = environment()
+            assert now["XDG_DATA_DIRS"] == f"{folder}:/tmp/share:/usr/share", now["XDG_DATA_DIRS"]
+            comp = json.loads(text("comp-env"))
+            assert comp["XDG_DATA_DIRS"] == now["XDG_DATA_DIRS"], "also for what it starts"
+            assert "not checked: mine" in LOG.read_text(), LOG.read_text()
+            env = {**LOGIN, **now}
+            lines = run("/usr/bin/python3", "-Ic", look, "browser", "mine", *real, env=env).stdout.splitlines()
+            checked = f"{SESSION} keyring -- {browser} --option %u"
+            assert lines[0] == checked and lines[-1] == checked, lines
+            assert lines[1] == f"{browser} %u", "the user's own entry wins"
+            for name, line in zip(real, lines[2:-1], strict=True):
+                assert line.startswith(f"{SESSION} keyring -- "), (name, line)
+                assert ("--password-store" in line) == ("edge" not in line and "chrom" not in line), (name, line)
+
+            # A link, without a keyring and with one.
+            service = None
+            for unlocked in (False, True):
+                if unlocked:
+                    (TMP / "wallet-open").touch()
+                    service = secrets("secrets", "gnome-keyring-daemon")
+                run("gio", "open", "reika-test:x", env=env)
+                if unlocked:
+                    wait("the browser", lambda: text("browsed") == "--option reika-test:x\n")
+                else:
+                    time.sleep(1)
+                    assert not text("browsed"), "not without a keyring"
+            service.kill()
+            service.wait()
+            (TMP / "wallet-open").unlink()
+            if crash:
+                process.kill()
+                process.wait()
+                wait("the cleanup service", lambda: not services(), 30)
+                assert_clean(baseline)
+            else:
+                command("logout", "--now")
+                finish(process, baseline)
+            assert not folder.exists()
+    finally:
+        shutil.rmtree(TMP / "share")
+        (own / "mine.desktop").unlink()
+        mimeapps.unlink()
+    return f"ok (also checked: {' '.join(real) or 'none'})"
+
+
 def case_missing_programs():
     """Without any of them, the session starts, and no unit has failed."""
     with RealUnits(bridges=False, mako=False):
@@ -1229,7 +1432,7 @@ def case_scopes_and_privileges():
 # ---------------------------------------------------------------------------
 
 NAMES = "mode comp-pid comp-env asked say say.new order part-env p ready menu-pid menu-answer menu-choices started "
-NAMES += "notifications wallet-open wallet-none trap crashed-once scope script moving"
+NAMES += "notifications wallet-open wallet-none trap crashed-once scope script moving prompt-answer prompts browsed"
 BASELINE = {}
 
 
@@ -1276,8 +1479,16 @@ def start_systemd():
     pathlib.Path("/etc/dbus-1/session-local.conf").write_text(
         f"<busconfig><servicedir>{names}</servicedir></busconfig>"
     )
+    # It takes the name for a moment. Without that, D-Bus would go on
+    # waiting for it, and not start it again for a while.
+    trap = TMP / "trap.sh"
+    trap.write_text(
+        "#!/bin/sh\ntouch /tmp/trap\n"
+        "exec timeout 0.7 /usr/bin/python3 -I /sandbox/own_name.py org.freedesktop.secrets\n"
+    )
+    trap.chmod(0o755)
     (names / "org.freedesktop.secrets.service").write_text(
-        "[D-BUS Service]\nName=org.freedesktop.secrets\nExec=/usr/bin/touch /tmp/trap\n"
+        f"[D-BUS Service]\nName=org.freedesktop.secrets\nExec={trap}\n"
     )
     log = open("/tmp/systemd.log", "w")
     subprocess.Popen(["/usr/lib/systemd/systemd", "--user", "--log-target=console"], stdout=log, stderr=log)

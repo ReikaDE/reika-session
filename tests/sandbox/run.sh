@@ -35,9 +35,11 @@ if [ -x "$comp" ]; then
   real=(--ro-bind "$comp" /reika-comp --ro-bind "$repo/../reika-comp/tests/data/theme" /theme)
 fi
 
+# Programs that crash here must not reach the real systemd-coredump, which
+# the kernel starts for them, too: not with a limit of exactly 1 byte.
 # Not exec: the scope ends with this script, and so with all of the sandbox.
 status=0
-timeout --kill-after=5 "${REIKA_SANDBOX_TIME:-900}" \
+prlimit --core=1:1 timeout --kill-after=5 "${REIKA_SANDBOX_TIME:-900}" \
   bwrap --unshare-all --die-with-parent --new-session --clearenv \
   --ro-bind /usr /usr --ro-bind "$here/stubs/loginctl" /usr/bin/loginctl --symlink usr/bin /bin --symlink usr/lib /lib --symlink usr/lib /lib64 \
   --ro-bind /etc/passwd /etc/passwd --ro-bind /etc/group /etc/group \

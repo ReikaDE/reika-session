@@ -31,7 +31,8 @@ use std::{
 use crate::{
     bus::{self, Bus},
     control::{self, Control},
-    environment::{self, Changes},
+    entries,
+    environment::{self, Changes, Found},
     files::{self, Files, State, log},
     logout::{Effect, Input, Logout},
     programs, scope,
@@ -174,6 +175,7 @@ fn put_back(files: &Files, state: &State, compositor: Option<&Handle>, shared: b
     if !problems.is_empty() {
         return Err(problems.join("; "));
     }
+    entries::remove(files);
     files.remove_state()?;
     sys::step("state-removed");
     Ok(())
@@ -250,7 +252,12 @@ pub fn dry_run() -> Result<(), String> {
     }
     println!("Portals to stop: {}", bus.active_units(&PORTALS)?.join(" "));
     println!("Variables to change, and those that the compositor reports:");
-    for (name, value) in environment::for_manager(&login, &manager, &Changes::new()) {
+    // The menu entries are not made, and their folder not set.
+    let found = Found {
+        dark: bus::prefers_dark(),
+        data_dir: None,
+    };
+    for (name, value) in environment::for_manager(&login, &manager, &found, &Changes::new()) {
         println!("  {} {name}", if value.is_some() { "set" } else { "unset" });
     }
     println!("Then: start {TARGET}.");
@@ -280,6 +287,8 @@ struct Session {
     child: Option<(Child, Handle)>,
     /// What programs get, for the menu.
     programs: Changes,
+    /// For all of the session.
+    found: Found,
     menu: Option<(Child, ChildStdout)>,
     notification: u32,
     _lock: File,
@@ -337,6 +346,7 @@ fn run(files: Files, lock: File) -> Result<(), String> {
         socket: None,
         child: None,
         programs: Changes::new(),
+        found: Found::default(),
         menu: None,
         notification: 0,
         _lock: lock,
@@ -384,7 +394,14 @@ impl Session {
         let login = login_values();
         let names: Vec<OsString> = std::env::vars_os().map(|(name, _)| name).collect();
         let names = names.iter().map(OsString::as_os_str);
-        let own = environment::for_compositor(&login, &bus.environment()?, names);
+        let before = bus.environment()?;
+        self.found.dark = bus::prefers_dark();
+        let entries = entries::make(&self.files, environment::data_dirs(&login, &before));
+        self.found.data_dir = entries.unwrap_or_else(|e| {
+            log(&e);
+            None
+        });
+        let own = environment::for_compositor(&login, &before, &self.found, names);
         self.start_compositor(&program, &own)?;
         let report = self.wait_until_ready()?;
         log("the compositor is ready");
@@ -393,7 +410,7 @@ impl Session {
         self.programs.extend(report.clone());
 
         let manager = bus.environment()?;
-        self.state.changes = environment::for_manager(&login, &manager, &report);
+        self.state.changes = environment::for_manager(&login, &manager, &self.found, &report);
         self.state.before = environment::before(&self.state.changes, &manager);
         self.files.save(&self.state)?;
         sys::step("changes-saved");

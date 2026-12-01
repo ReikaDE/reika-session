@@ -1,0 +1,49 @@
+# SPDX-FileCopyrightText: 2026 ReikaDE contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# KDE programs can start kded6, also in Reika. These modules of Plasma are
+# not loaded when it starts. (It still reads kded5rc. Only Reika's session
+# has this folder.) The user's own ~/.config/kded5rc wins, and a program can
+# still load a module. Never make a line immutable: kded6 would write that
+# to the user's file, and lock the setting in Plasma.
+
+# Writes Plasma's look to the GTK settings that all desktops use.
+[Module-gtkconfig]
+autoload=false
+
+# Switches between Plasma's global themes.
+[Module-lookandfeelautoswitcher]
+autoload=false
+
+# Changes the accent color of KDE's color scheme.
+[Module-plasma_accentcolor_service]
+autoload=false
+
+# Plasma's volume keys. Keys are Reika's.
+[Module-audioshortcutsservice]
+autoload=false
+
+# Plasma's media keys. Keys are Reika's.
+[Module-mprisservice]
+autoload=false
+
+# Plasma's notifications about connected devices.
+[Module-devicenotifications]
+autoload=false
+
+# Plasma's global menu. Programs could hide their own menu for it, and
+# Reika has none.
+[Module-appmenu]
+autoload=false
+
+# Colors keyboard lights with Plasma's accent color.
+[Module-kameleon]
+autoload=false
+
+# Plasma's request for donations.
+[Module-donationmessage]
+autoload=false
+
+# Would take the tray's name, which the bar has.
+[Module-statusnotifierwatcher]
+autoload=false
