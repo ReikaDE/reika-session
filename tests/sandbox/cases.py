@@ -312,6 +312,7 @@ def case_restart_and_shut_down():
     say([GONE, "1"])
     finish(process, baseline)
     assert text("logind") == "reboot\n" and "logind refused" in LOG.read_text()
+    assert "loginctl failed (exit status: 1): Access denied" in LOG.read_text(), "with why"
 
     # A signal: not restarted.
     reset()

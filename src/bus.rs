@@ -473,7 +473,8 @@ fn loginctl(arguments: &[&str]) -> Result<String, String> {
 /// Asks logind to restart, shut down, or suspend (`loginctl VERB`). It
 /// respects other users' logins and inhibitors, and asks for no password.
 pub fn logind(verb: &str) -> Result<(), String> {
-    loginctl(&["--no-ask-password", verb]).map(drop)
+    // Its message says why it refused, and has no secret.
+    output_and_errors("loginctl", &["--no-ask-password", verb], CALL, true).map(drop)
 }
 
 /// Whether the user prefers dark programs. Not if that cannot be found out
@@ -485,12 +486,24 @@ pub fn prefers_dark() -> bool {
 
 /// What a program prints, which must be less than a pipe holds.
 fn output(program: &str, arguments: &[&str], time: Duration) -> Result<String, String> {
+    output_and_errors(program, arguments, time, false)
+}
+
+/// The same; with `errors`, a failure has the first line of what the
+/// program wrote to stderr.
+fn output_and_errors(
+    program: &str,
+    arguments: &[&str],
+    time: Duration,
+    errors: bool,
+) -> Result<String, String> {
+    let stderr = if errors { Stdio::piped() } else { Stdio::null() };
     let mut child = Command::new(program)
         .args(arguments)
         .env("LC_ALL", "C")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
+        .stderr(stderr)
         .spawn()
         .map_err(|e| format!("{program}: {e}"))?;
     let end = Instant::now() + time;
@@ -508,7 +521,16 @@ fn output(program: &str, arguments: &[&str], time: Duration) -> Result<String, S
     let output = child.wait_with_output().map_err(|e| format!("{program}: {e}"))?;
     match output.status.success() {
         true => Ok(String::from_utf8_lossy(&output.stdout).into_owned()),
-        false => Err(format!("{program} failed ({})", output.status)),
+        false => {
+            let said = String::from_utf8_lossy(&output.stderr);
+            let said = said.lines().next().map(str::trim).filter(|l| !l.is_empty());
+            let said = said.map(|l| format!(": {}", l.chars().take(200).collect::<String>()));
+            Err(format!(
+                "{program} failed ({}){}",
+                output.status,
+                said.unwrap_or_default()
+            ))
+        }
     }
 }
 

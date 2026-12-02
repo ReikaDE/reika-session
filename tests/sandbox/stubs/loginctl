@@ -7,7 +7,7 @@
 # while /tmp/logind-refuse exists.
 if [ "$1" = --no-ask-password ]; then
   echo "$2" >> /tmp/logind
-  [ ! -e /tmp/logind-refuse ] || exit 1
+  [ ! -e /tmp/logind-refuse ] || { echo "Access denied" >&2; exit 1; }
   exit 0
 fi
 [ ! -e /tmp/logins-hang ] || exec sleep 60
