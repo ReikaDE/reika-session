@@ -111,7 +111,9 @@ pub fn swayidle_config(profile: Profile, dim: bool, this: &str) -> String {
         "timeout {off} 'wlopm --off \"*\"' resume 'wlopm --on \"*\"'\n"
     ));
     text.push_str(&format!("timeout {} 'swaylock -f'\n", off + 60));
-    text.push_str(&format!("timeout {sleep} 'loginctl --no-ask-password suspend'\n"));
+    text.push_str(&format!(
+        "timeout {sleep} 'systemctl --no-ask-password suspend'\n"
+    ));
     text.push_str("lock 'swaylock -f'\nbefore-sleep 'swaylock -f'\n");
     text
 }
@@ -252,12 +254,12 @@ mod tests {
         );
         assert!(text.contains("\ntimeout 600 'wlopm --off \"*\"' resume 'wlopm --on \"*\"'\n"));
         assert!(text.contains("\ntimeout 660 'swaylock -f'\n"));
-        assert!(text.contains("\ntimeout 900 'loginctl --no-ask-password suspend'\n"));
+        assert!(text.contains("\ntimeout 900 'systemctl --no-ask-password suspend'\n"));
         assert!(text.ends_with("lock 'swaylock -f'\nbefore-sleep 'swaylock -f'\n"));
         let text = swayidle_config(Profile::Low, false, "/r");
         assert!(!text.contains("dim"), "{text}");
         assert!(text.contains("\ntimeout 120 'wlopm") && text.contains("\ntimeout 180 'swaylock"));
-        assert!(text.contains("\ntimeout 300 'loginctl"));
+        assert!(text.contains("\ntimeout 300 'systemctl"));
         assert_eq!(times(Profile::Battery), [120, 300, 600]);
     }
 

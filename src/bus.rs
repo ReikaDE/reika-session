@@ -470,11 +470,12 @@ fn loginctl(arguments: &[&str]) -> Result<String, String> {
     output("loginctl", arguments, CALL)
 }
 
-/// Asks logind to restart, shut down, or suspend (`loginctl VERB`). It
-/// respects other users' logins and inhibitors, and asks for no password.
+/// Asks logind to restart, shut down, or suspend (`systemctl VERB`;
+/// `loginctl` has no such verbs). It respects other users' logins and
+/// inhibitors, and asks for no password.
 pub fn logind(verb: &str) -> Result<(), String> {
     // Its message says why it refused, and has no secret.
-    output_and_errors("loginctl", &["--no-ask-password", verb], CALL, true).map(drop)
+    output_and_errors("systemctl", &["--no-ask-password", verb], CALL, true).map(drop)
 }
 
 /// Whether the user prefers dark programs. Not if that cannot be found out

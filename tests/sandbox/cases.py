@@ -312,7 +312,7 @@ def case_restart_and_shut_down():
     say([GONE, "1"])
     finish(process, baseline)
     assert text("logind") == "reboot\n" and "logind refused" in LOG.read_text()
-    assert "loginctl failed (exit status: 1): Access denied" in LOG.read_text(), "with why"
+    assert "systemctl failed (exit status: 1): Access denied" in LOG.read_text(), "with why"
 
     # A signal: not restarted.
     reset()
@@ -1659,7 +1659,7 @@ def case_idle_profiles():
             wait("plugged in", lambda: "(Plugged)" in text("idle-configs"), 20)
             configs = text("idle-configs")
             for line in ("timeout 600 'wlopm --off \"*\"' resume 'wlopm --on \"*\"'", "timeout 660 'swaylock -f'",
-                         "timeout 900 'loginctl --no-ask-password suspend'", "before-sleep 'swaylock -f'"):
+                         "timeout 900 'systemctl --no-ask-password suspend'", "before-sleep 'swaylock -f'"):
                 assert f"\n{line}\n" in configs, (line, configs)
             assert "dim" not in configs, "no backlight here"
             (power / "AC/online").write_text("0\n")
@@ -1667,7 +1667,7 @@ def case_idle_profiles():
             assert "\ntimeout 300 'wlopm" in text("idle-configs").split("(Battery)")[1]
             (power / "BAT0/capacity").write_text("10\n")
             wait("low", lambda: "(Low)" in text("idle-configs"), 20)
-            assert "\ntimeout 300 'loginctl" in text("idle-configs").split("(Low)")[1]
+            assert "\ntimeout 300 'systemctl" in text("idle-configs").split("(Low)")[1]
             assert [s[0] for s in started()].count("swayidle") == 3, started()
             assert len(set(text("idle-paths").split())) == 1
             # The user's own.
