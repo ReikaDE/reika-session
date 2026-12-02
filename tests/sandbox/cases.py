@@ -1206,7 +1206,8 @@ def case_keyring():
         ("secrets", daemon, False, False, "cancel", False, "is locked", "Prompt\n", 3),
         ("secrets", daemon, False, False, "lies", False, "is locked", "Prompt\n", 3),
         ("secrets", daemon, False, False, "end", False, "not running", "Prompt\n", 1.5),
-        ("secrets", daemon, False, False, None, False, "is locked", "Prompt\nDismiss\n", 5),
+        ("secrets", daemon, False, False, None, False, "may still be open", "Prompt\nDismiss\n", 5),
+        ("secrets", daemon, False, False, "elsewhere", True, "", "Prompt\nDismiss\n", 3),
     ]
     code = "import os, sys; open('/tmp/p', 'w').write(repr([sys.argv[1:], os.getcwd(), os.environ['X']]))"
     program = ["/usr/bin/python3", "-Ic", code, "a b", "", "--", "%U"]
@@ -1233,6 +1234,7 @@ def case_keyring():
             assert (TMP / "p").exists() == starts, (what, done)
             assert done.returncode == (0 if starts else 126), (what, done)
             assert says in done.stderr and bool(done.stderr) != starts, (what, done)
+            assert ("may still be open" in done.stderr) == (says == "may still be open"), (what, done)
             assert text("prompts") == asked, (what, text("prompts"))
             assert took < limit, (what, took)
             if starts:
@@ -1244,7 +1246,7 @@ def case_keyring():
             wait("no Secret Service", lambda: "false" in run(*owner.split(), "org.freedesktop.secrets").stdout)
             assert not (TMP / "trap").exists(), what
         # From a menu entry that could not be read.
-        (TMP / "notifications").unlink()
+        (TMP / "notifications").unlink(missing_ok=True)
         assert keyring().returncode == 126
         assert "cannot check" in text("notifications")
         no_bus = keyring(*program, X="1", XDG_RUNTIME_DIR="/tmp")

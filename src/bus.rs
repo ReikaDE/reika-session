@@ -83,6 +83,9 @@ pub struct Locked {
     path: dbus::Path<'static>,
 }
 
+/// What `Bus::unlock` says when the time is over.
+pub const NO_ANSWER: &str = "no answer in time";
+
 /// Who has the Secret Service.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SecretService {
@@ -368,20 +371,45 @@ impl Bus {
         let mut result = shown
             .method_call::<(), _, _, _>(PROMPT, "Prompt", ("",))
             .map_err(secrets_error);
+        let mut unlocked = false;
         while result.is_ok() && !done.load(Ordering::Relaxed) {
             result = match self.0.process(Duration::from_millis(200)) {
                 Err(e) => Err(secrets_error(e)),
                 Ok(_) if done.load(Ordering::Relaxed) => Ok(()),
                 Ok(_) if Instant::now() >= end => {
+                    // GNOME Keyring cannot close its window: it stays
+                    // until it is answered.
                     let _ = shown.method_call::<(), _, _, _>(PROMPT, "Dismiss", ());
-                    Err("no answer in time".into())
+                    Err(NO_ANSWER.into())
                 }
                 Ok(_) => match self.secrets_owner() {
-                    Ok(Some((owner, _))) if owner == locked.owner => Ok(()),
+                    Ok(Some((owner, _))) if owner == locked.owner => {
+                        // Unlocked some other way, such as an earlier prompt
+                        // that stayed: this one is only waiting behind it.
+                        if self
+                            .default_collection(&owner)
+                            .is_ok_and(|c| c == Some((locked.path.clone(), false)))
+                        {
+                            unlocked = true;
+                        }
+                        Ok(())
+                    }
                     Ok(_) => Err("it ended".into()),
                     Err(e) => Err(e),
                 },
             };
+            if unlocked && result.is_ok() {
+                // Its own answer may be on the way.
+                let wait = Instant::now() + Duration::from_millis(500);
+                while !done.load(Ordering::Relaxed)
+                    && Instant::now() < wait
+                    && self.0.process(Duration::from_millis(100)).is_ok()
+                {}
+                if !done.load(Ordering::Relaxed) {
+                    let _ = shown.method_call::<(), _, _, _>(PROMPT, "Dismiss", ());
+                }
+                break;
+            }
         }
         if !done.load(Ordering::Relaxed) {
             let _ = self.0.remove_match(token);

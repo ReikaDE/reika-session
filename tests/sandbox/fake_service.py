@@ -7,7 +7,9 @@ secrets         A Secret Service. Its wallet is open while /tmp/wallet-open
                 tests run this with a copy of Python named ksecretd, or
                 gnome-keyring-daemon. /tmp/prompt-answer is what becomes of
                 its prompt: unlock, early (before the call returns), cancel,
-                lies (it says that it unlocked, and did not), or end.
+                lies (it says that it unlocked, and did not), end, or
+                elsewhere (unlocked by another prompt, and this one never
+                answers).
                 Otherwise, it is never answered. It writes what is asked of
                 it to /tmp/prompts.
 silent          One that does not answer.
@@ -57,8 +59,10 @@ def prompt_done(dismissed):
 
 
 def answer(how):
-    if how in ("unlock", "early"):
+    if how in ("unlock", "early", "elsewhere"):
         open("/tmp/wallet-open", "w").close()
+    if how == "elsewhere":
+        return False
     if how == "end":
         os._exit(0)
     if how:

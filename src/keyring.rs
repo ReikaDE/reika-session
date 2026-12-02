@@ -21,7 +21,7 @@ use std::{
 };
 
 use crate::{
-    bus::{Bus, Keyring},
+    bus::{Bus, Keyring, NO_ANSWER},
     files::{Files, log},
     scope,
 };
@@ -39,6 +39,9 @@ fn prompt_time() -> Duration {
     }
     PROMPT
 }
+
+/// After the time is over, GNOME Keyring's prompt stays until it is answered.
+const STAYS: &str = " Its password prompt may still be open: after unlocking, start the program again.";
 
 const ADVICE: &str = "It could lose its saved passwords and cookies.";
 
@@ -60,9 +63,11 @@ fn problem(bus: &Bus) -> Option<String> {
         Ok(keyring) => keyring,
         Err(e) => return Some(format!("{e}.")),
     };
+    let mut stays = false;
     if let Keyring::Locked(locked) = &keyring {
         if let Err(e) = bus.unlock(locked, Instant::now() + prompt_time()) {
             log(&format!("unlocking the keyring: {e}"));
+            stays = e == NO_ANSWER;
         }
         // Whatever the prompt said.
         keyring = match look() {
@@ -70,7 +75,11 @@ fn problem(bus: &Bus) -> Option<String> {
             Err(e) => return Some(format!("{e}.")),
         };
     }
-    (keyring != Keyring::Open).then(|| text(&keyring).to_string())
+    let mut problem = text(&keyring).to_string();
+    if stays && matches!(keyring, Keyring::Locked(_)) {
+        problem.push_str(STAYS);
+    }
+    (keyring != Keyring::Open).then_some(problem)
 }
 
 /// Becomes the program, or says why it does not start it. Only returns in
