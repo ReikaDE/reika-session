@@ -470,6 +470,12 @@ fn loginctl(arguments: &[&str]) -> Result<String, String> {
     output("loginctl", arguments, CALL)
 }
 
+/// Asks logind to restart, shut down, or suspend (`loginctl VERB`). It
+/// respects other users' logins and inhibitors, and asks for no password.
+pub fn logind(verb: &str) -> Result<(), String> {
+    loginctl(&["--no-ask-password", verb]).map(drop)
+}
+
 /// Whether the user prefers dark programs. Not if that cannot be found out
 /// quickly, such as without GTK's settings.
 pub fn prefers_dark() -> bool {

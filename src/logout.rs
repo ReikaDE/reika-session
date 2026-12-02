@@ -8,6 +8,10 @@
 //! signal, as nobody may be there to answer. Each wait has a number, so
 //! that a late message about an earlier one changes nothing. Whatever is
 //! handled first decides: a cancel or the last window's closing, not both.
+//!
+//! **Restart and shut down log out first,** and logind is asked only once
+//! the session has ended (`then`). A cancel cancels them, too, and so does
+//! the end by a signal or a compositor that ended.
 
 use std::time::{Duration, Instant};
 
@@ -18,6 +22,9 @@ pub const NOTIFY_AFTER: Duration = Duration::from_secs(10);
 pub enum Input {
     /// The keys, or `reika-session logout`.
     Logout,
+    /// From the power menu, or `reika-session logout --restart` and
+    /// `--shutdown`: a logout, and then this.
+    LogoutThen(Then),
     /// From the menu, or `reika-session logout --cancel`.
     Cancel,
     /// From the menu, or `reika-session logout --now`.
@@ -36,6 +43,13 @@ pub enum Input {
     Disconnected,
     /// A signal, or the compositor ended.
     MustEnd,
+}
+
+/// What happens after the session has ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Then {
+    Restart,
+    ShutDown,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -74,6 +88,7 @@ pub struct Logout {
     phase: Phase,
     last_id: u32,
     connected: bool,
+    then: Option<Then>,
 }
 
 impl Logout {
@@ -82,7 +97,13 @@ impl Logout {
             phase: Phase::Running,
             last_id: 0,
             connected: true,
+            then: None,
         }
+    }
+
+    /// What to do once the session has ended.
+    pub fn then(&self) -> Option<Then> {
+        self.then.filter(|_| matches!(self.phase, Phase::Ending))
     }
 
     /// What to do, and what to tell whoever asked (for a command).
@@ -93,8 +114,19 @@ impl Logout {
         if input == Input::Disconnected {
             self.connected = false;
         }
+        let input = match input {
+            Input::LogoutThen(then) => {
+                self.then = Some(then);
+                Input::Logout
+            }
+            input => input,
+        };
         match (&mut self.phase, input) {
-            (_, Input::MustEnd) | (_, Input::Now) => (self.end(), "Logging out."),
+            (_, Input::MustEnd) => {
+                self.then = None;
+                (self.end(), "Logging out.")
+            }
+            (_, Input::Now) => (self.end(), "Logging out."),
             (Phase::Running, Input::Logout) => {
                 self.last_id = self.last_id.wrapping_add(1);
                 let id = self.last_id;
@@ -133,11 +165,13 @@ impl Logout {
                 let mut effects = vec![Effect::Cancel(w.id)];
                 effects.extend(leave(w));
                 self.phase = Phase::Running;
+                self.then = None;
                 (effects, "The logout was canceled.")
             }
             (Phase::Waiting(w), Input::Disconnected) => {
                 let effects = leave(w);
                 self.phase = Phase::Running;
+                self.then = None;
                 (effects, "")
             }
             (Phase::Waiting(w), Input::MenuClosed) => {
@@ -157,7 +191,7 @@ impl Logout {
             }
             // About an earlier wait.
             (Phase::Waiting(_), Input::Gone { .. } | Input::Open { .. }) => (vec![], ""),
-            (Phase::Ending, _) => unreachable!("handled above"),
+            (_, Input::LogoutThen(_)) | (Phase::Ending, _) => unreachable!("handled above"),
         }
     }
 
@@ -230,6 +264,48 @@ mod tests {
         let mut logout = Logout::new();
         assert_eq!(logout.handle(now, Input::Logout).0, [Effect::Ask(1)]);
         logout
+    }
+
+    #[test]
+    fn restart_and_shut_down_come_after_the_logout() {
+        let now = Instant::now();
+        let restart = || Input::LogoutThen(Then::Restart);
+        let mut logout = Logout::new();
+        assert_eq!(logout.handle(now, restart()).0, [Effect::Ask(1)]);
+        assert_eq!(logout.then(), None, "not before the end");
+        assert_eq!(logout.handle(now, Input::Gone { id: 1 }).0, [Effect::End]);
+        assert_eq!(logout.then(), Some(Then::Restart));
+
+        // A cancel cancels it, and a plain logout afterward is plain.
+        let mut logout = Logout::new();
+        logout.handle(now, Input::LogoutThen(Then::ShutDown));
+        logout.handle(now, Input::Cancel);
+        logout.handle(now, Input::Logout);
+        logout.handle(now, Input::Gone { id: 2 });
+        assert_eq!(logout.then(), None);
+
+        // Chosen while waiting, and "log out anyway".
+        let mut logout = waiting(now);
+        assert_eq!(
+            logout.handle(now, Input::LogoutThen(Then::ShutDown)).0,
+            [Effect::OpenMenu]
+        );
+        assert_eq!(logout.handle(now, Input::Now).0, [Effect::CloseMenu, Effect::End]);
+        assert_eq!(logout.then(), Some(Then::ShutDown));
+
+        // Not after a signal, or without the compositor.
+        let mut logout = Logout::new();
+        logout.handle(now, restart());
+        logout.handle(now, Input::MustEnd);
+        assert_eq!(logout.then(), None);
+        let mut logout = Logout::new();
+        logout.handle(now, restart());
+        logout.handle(now, Input::Disconnected);
+        assert_eq!(logout.then(), None);
+        // Refused while it ends.
+        logout.handle(now, Input::Now);
+        assert_eq!(logout.handle(now, restart()).0, []);
+        assert_eq!(logout.then(), None);
     }
 
     #[test]

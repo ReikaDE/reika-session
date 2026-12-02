@@ -265,6 +265,100 @@ def case_cancel_and_menu():
     assert "Hung" not in LOG.read_text(), "titles are not logged"
 
 
+def case_restart_and_shut_down():
+    """logind is asked once, and only after the session has ended; never
+    after a cancel or a signal. If it refuses, the session still ends."""
+    baseline = environment()
+    for verb, word in (("reboot", "--restart"), ("poweroff", "--shutdown")):
+        reset()
+        process = start()
+        assert "Asking" in command("logout", word).stdout
+        wait("the request", lambda: text("asked") == "16 1\n")
+        say([OPEN, "1", "0", "Save?"])
+        time.sleep(0.3)
+        assert not text("logind"), "not while windows are open"
+        say([GONE, "1"])
+        finish(process, baseline)
+        assert text("logind") == f"{verb}\n", text("logind")
+        lines = [line.split("] ", 1)[-1] for line in LOG.read_text().splitlines()]
+        assert lines.index(f"asking logind: {verb}") > lines.index("ending"), lines
+
+    # A cancel cancels it, and a plain logout then is plain.
+    reset()
+    process = start()
+    command("logout", "--restart")
+    wait("the request", lambda: text("asked") == "16 1\n")
+    assert "canceled" in command("logout", "--cancel").stdout
+    command("logout", "--now")
+    finish(process, baseline)
+    assert not text("logind")
+
+    # Chosen while a logout waits, and then "log out anyway".
+    reset()
+    process = start()
+    command("logout")
+    wait("the request", lambda: text("asked") == "16 1\n")
+    command("logout", "--shutdown")
+    command("logout", "--now")
+    finish(process, baseline)
+    assert text("logind") == "poweroff\n"
+
+    # Refused: the login screen comes back.
+    reset()
+    (TMP / "logind-refuse").touch()
+    process = start()
+    command("logout", "--restart")
+    wait("the request", lambda: text("asked") == "16 1\n")
+    say([GONE, "1"])
+    finish(process, baseline)
+    assert text("logind") == "reboot\n" and "logind refused" in LOG.read_text()
+
+    # A signal: not restarted.
+    reset()
+    process = start()
+    command("logout", "--restart")
+    wait("the request", lambda: text("asked") == "16 1\n")
+    process.send_signal(signal.SIGTERM)
+    finish(process, baseline)
+    assert not text("logind")
+
+
+def power_menu(*answers):
+    """Runs the bar's power menu with these answers, and returns what each
+    menu showed."""
+    process = subprocess.Popen([SESSION, "power"], env=LOGIN, stdin=subprocess.DEVNULL)
+    shown = []
+    for answer in answers:
+        wait("the menu", lambda: text("menu-pid"))
+        shown.append(text("menu-choices"))
+        (TMP / "menu-pid").unlink()
+        (TMP / "menu-new").write_text(answer + "\n")
+        (TMP / "menu-new").rename(TMP / "menu-answer")
+    assert process.wait(10) == 0
+    time.sleep(0.1)
+    assert not (TMP / "menu-pid").exists(), "no other menu"
+    return shown
+
+
+def case_power_menu():
+    """Each choice has a question first; restart waits for the windows."""
+    baseline = environment()
+    process = start()
+    first = "Log out\nSuspend\nRestart\nShut down\n"
+    assert power_menu("") == [first], "closed"
+    assert power_menu("Shut down", "No") == [first, "Yes, shut down\nNo\n"]
+    power_menu("Restart", "")
+    power_menu("Log out", "No")
+    assert not text("asked") and not text("logind")
+    power_menu("Suspend", "Yes, suspend")
+    assert text("logind") == "suspend\n" and process.poll() is None
+    power_menu("Restart", "Yes, restart")
+    wait("the request", lambda: text("asked") == "16 1\n")
+    say([GONE, "1"])
+    finish(process, baseline)
+    assert text("logind") == "suspend\nreboot\n"
+
+
 def case_signals():
     baseline = environment()
     for number in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
@@ -1435,6 +1529,7 @@ def case_scopes_and_privileges():
 
 NAMES = "mode comp-pid comp-env asked say say.new order part-env p ready menu-pid menu-answer menu-choices started "
 NAMES += "notifications wallet-open wallet-none trap crashed-once scope script moving prompt-answer prompts browsed"
+NAMES += " logind logind-refuse idle-configs idle-paths"
 BASELINE = {}
 
 
@@ -1543,6 +1638,50 @@ def case_keyring_autostart():
                 systemctl("daemon-reload")
     finally:
         programs.unlink()
+
+
+def case_idle_profiles():
+    """swayidle gets the times of the power supply, and again when it
+    changes; the user's own settings are used as they are."""
+    power = TMP / "power"
+    shutil.rmtree(power, ignore_errors=True)
+    for name, files in (("AC", {"type": "Mains", "online": "1"}), ("BAT0", {"type": "Battery", "status": "Discharging", "capacity": "80"})):
+        (power / name).mkdir(parents=True)
+        for file, value in files.items():
+            (power / name / file).write_text(value + "\n")
+    own = pathlib.Path.home() / ".config/reika/idle/swayidle.conf"
+    try:
+        with RealUnits():
+            stub("swayidle", 'echo "$3" >> /tmp/idle-paths; cat "$3" >> /tmp/idle-configs; exec sleep infinity')
+            systemctl("daemon-reload")
+            process = start(wallet_login("/none", REIKA_SESSION_POWER_SUPPLY=str(power)))
+            wait("plugged in", lambda: "(Plugged)" in text("idle-configs"), 20)
+            configs = text("idle-configs")
+            for line in ("timeout 600 'wlopm --off \"*\"' resume 'wlopm --on \"*\"'", "timeout 660 'swaylock -f'",
+                         "timeout 900 'loginctl --no-ask-password suspend'", "before-sleep 'swaylock -f'"):
+                assert f"\n{line}\n" in configs, (line, configs)
+            assert "dim" not in configs, "no backlight here"
+            (power / "AC/online").write_text("0\n")
+            wait("on battery", lambda: "(Battery)" in text("idle-configs"), 20)
+            assert "\ntimeout 300 'wlopm" in text("idle-configs").split("(Battery)")[1]
+            (power / "BAT0/capacity").write_text("10\n")
+            wait("low", lambda: "(Low)" in text("idle-configs"), 20)
+            assert "\ntimeout 300 'loginctl" in text("idle-configs").split("(Low)")[1]
+            assert [s[0] for s in started()].count("swayidle") == 3, started()
+            assert len(set(text("idle-paths").split())) == 1
+            # The user's own.
+            own.parent.mkdir(parents=True, exist_ok=True)
+            own.write_text("timeout 5 'true'\n")
+            systemctl("restart", "reika-idle.service")
+            wait("the user's own", lambda: text("idle-paths").splitlines()[-1] == str(own), 20)
+            time.sleep(0.5)
+            assert active("reika-idle.service") and not failed_units(), failed_units()
+            command("logout", "--now")
+            assert process.wait(30) == 0 and not failed_units(), failed_units()
+            assert not active("reika-idle.service")
+    finally:
+        shutil.rmtree(power, ignore_errors=True)
+        shutil.rmtree(own.parent, ignore_errors=True)
 
 
 def reset(keep_environment=False):

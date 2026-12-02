@@ -35,7 +35,7 @@ use crate::{
     entries,
     environment::{self, Changes, Found},
     files::{self, Files, State, log},
-    logout::{Effect, Input, Logout},
+    logout::{Effect, Input, Logout, Then},
     programs, scope,
     sys::{self, Handle, Process, Received, Signals},
     wire::{Event, Request},
@@ -297,6 +297,8 @@ struct Session {
     found: Found,
     menu: Option<(Child, ChildStdout)>,
     notification: u32,
+    /// What comes after the session.
+    then: Option<Then>,
     _lock: File,
 }
 
@@ -355,6 +357,7 @@ fn run(files: Files, lock: File) -> Result<(), String> {
         found: Found::default(),
         menu: None,
         notification: 0,
+        then: None,
         _lock: lock,
     };
     let service = format!("reika-session-cleanup-{}.service", std::process::id());
@@ -372,6 +375,17 @@ fn run(files: Files, lock: File) -> Result<(), String> {
         // It would only see that there is nothing to do.
         bus.stop(&[service], Instant::now() + Duration::from_secs(2));
     }
+    if let Some(then) = session.then {
+        // Only now: the programs have ended, and everything is put back.
+        let verb = match then {
+            Then::Restart => "reboot",
+            Then::ShutDown => "poweroff",
+        };
+        log(&format!("asking logind: {verb}"));
+        if let Err(e) = bus::logind(verb) {
+            log(&format!("logind refused or did not answer: {e}"));
+        }
+    }
     match (result, ended) {
         (Ok(()), Ok(())) => {
             log("the session has ended, and everything is as before");
@@ -379,6 +393,59 @@ fn run(files: Files, lock: File) -> Result<(), String> {
         }
         (Err(a), Err(b)) => Err(format!("{a}; {b}")),
         (Err(e), _) | (_, Err(e)) => Err(e),
+    }
+}
+
+const LOG_OUT: &str = "Log out";
+const SUSPEND: &str = "Suspend";
+const RESTART: &str = "Restart";
+const SHUT_DOWN: &str = "Shut down";
+
+/// What fuzzel's menu chose, if anything.
+fn choose(prompt: &str, choices: &[&str]) -> Result<Option<String>, String> {
+    let mut child = Command::new("fuzzel")
+        .args([
+            "--dmenu",
+            "--no-sort",
+            &format!("--lines={}", choices.len()),
+            &format!("--prompt={prompt}"),
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("fuzzel: {e}"))?;
+    let text = choices.iter().map(|c| format!("{c}\n")).collect::<String>();
+    if let Some(mut input) = child.stdin.take() {
+        input
+            .write_all(text.as_bytes())
+            .map_err(|e| format!("fuzzel: {e}"))?;
+    }
+    let output = child.wait_with_output().map_err(|e| format!("fuzzel: {e}"))?;
+    let chosen = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+    Ok(choices.contains(&chosen.as_str()).then_some(chosen))
+}
+
+/// `reika-session power`, from the bar: a choice, and then a question.
+pub fn power_menu() -> Result<(), String> {
+    let Some(choice) = choose("Power: ", &[LOG_OUT, SUSPEND, RESTART, SHUT_DOWN])? else {
+        return Ok(());
+    };
+    let yes = format!("Yes, {}", choice.to_lowercase());
+    let question = match choice.as_str() {
+        LOG_OUT => "Log out? ",
+        SUSPEND => "Suspend? ",
+        RESTART => "Restart? Programs are asked to close first. ",
+        _ => "Shut down? Programs are asked to close first. ",
+    };
+    if choose(question, &[&yes, "No"])?.as_deref() != Some(yes.as_str()) {
+        return Ok(());
+    }
+    let socket = Files::new()?.socket();
+    match choice.as_str() {
+        LOG_OUT => control::send(&socket, "logout").map(drop),
+        SUSPEND => bus::logind("suspend"),
+        RESTART => control::send(&socket, "restart").map(drop),
+        _ => control::send(&socket, "shutdown").map(drop),
     }
 }
 
@@ -580,6 +647,7 @@ impl Session {
             for input in inputs {
                 let (effects, _) = logout.handle(Instant::now(), input);
                 if self.apply(&mut logout, effects) {
+                    self.then = logout.then();
                     return self.result();
                 }
             }
@@ -589,6 +657,7 @@ impl Session {
                 let (effects, answer) = logout.handle(Instant::now(), command.input.clone());
                 command.answer(answer);
                 if self.apply(&mut logout, effects) {
+                    self.then = logout.then();
                     return self.result();
                 }
             }

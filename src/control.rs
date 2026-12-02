@@ -19,7 +19,10 @@ use std::{
     time::Duration,
 };
 
-use crate::{logout::Input, sys};
+use crate::{
+    logout::{Input, Then},
+    sys,
+};
 
 /// How long another program may keep the session waiting.
 const TIME: Duration = Duration::from_millis(200);
@@ -75,6 +78,8 @@ impl Control {
             b"logout\n" => Input::Logout,
             b"cancel\n" => Input::Cancel,
             b"now\n" => Input::Now,
+            b"restart\n" => Input::LogoutThen(Then::Restart),
+            b"shutdown\n" => Input::LogoutThen(Then::ShutDown),
             _ => return None,
         };
         Some(Command { input, stream })

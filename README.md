@@ -36,6 +36,12 @@ KWallet's place, also in Plasma.
   first, and move their main process out of Reika's scope. So it is also
   found there, but another desktop's programs are left alone. After 7 of
   the 10 seconds, systemd ends the rest.
+- **Restart and shut down from the bar's power menu** (or `reika-session
+  logout --restart` and `--shutdown`) **log out first,** with the same
+  wait. logind is asked only once the session has ended, and never after a
+  cancel or a signal; it respects other users' logins and inhibitors. If it
+  refuses, the login screen comes back. Every choice of the menu (log out,
+  suspend, restart, shut down) asks first.
 - **Signals skip the first step,** as nobody may be there to answer. So
   **`systemctl poweroff` and the power button do not wait for programs.**
   Neither does a crash of the compositor, which ends the session.
@@ -75,7 +81,7 @@ the version in them.
 | Unit | Program | Your own settings |
 | --- | --- | --- |
 | `reika-waybar.service` | Waybar, the bar | `config.jsonc` and `style.css` in `~/.config/reika/waybar/` |
-| `reika-idle.service` | swayidle: locks after 5 minutes (swaylock), and turns the screens off after 10 (wlopm) | `~/.config/reika/idle/swayidle.conf` |
+| `reika-idle.service` | swayidle, through `reika-session idle`: dims a laptop's screen, turns the screens off (wlopm), locks a minute later (swaylock), and suspends. Plugged in or without a battery: after 5, 10, 11, and 15 minutes; on battery: 2, 5, 6, and 10; at 10 % or less: 1, 2, 3, and 5 | `~/.config/reika/idle/swayidle.conf`, for every power supply (see `/usr/share/reika/idle/swayidle.example.conf`) |
 | `reika-polkit-agent.service` | polkit-gnome | |
 | `mako.service` | mako, notifications (mako's own unit) | `~/.config/mako/config` |
 

@@ -9,7 +9,7 @@
   "position": "bottom",
   "height": 34,
   "modules-left": ["ext/workspaces", "wlr/taskbar"],
-  "modules-right": ["tray", "clock"],
+  "modules-right": ["tray", "clock", "custom/power"],
   "ext/workspaces": {
     "format": "{name}",
     "on-click": "activate",
@@ -26,5 +26,10 @@
     "on-click-right": "maximize"
   },
   "tray": { "spacing": 8 },
-  "clock": { "format": "{:%H:%M}" }
+  "clock": { "format": "{:%H:%M}" },
+  "custom/power": {
+    "format": "⏻",
+    "tooltip-format": "Log out, suspend, restart, or shut down",
+    "on-click": "/usr/bin/reika-session power"
+  }
 }

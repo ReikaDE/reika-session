@@ -9,8 +9,10 @@ mod control;
 mod entries;
 mod environment;
 mod files;
+mod idle;
 mod keyring;
 mod logout;
+mod power;
 mod programs;
 mod scope;
 mod session;
@@ -32,6 +34,9 @@ Commands:
                      Again, while it waits: a menu
   logout --cancel    Do not log out after all
   logout --now       Log out, also if programs still wait for an answer
+  logout --restart   Log out as above, and then restart the computer
+  logout --shutdown  Log out as above, and then shut the computer down
+  power              A menu: log out, suspend, restart, or shut down
   run -- COMMAND...  Start a program that ends at logout
   keyring -- COMMAND...
                      Start a program, but only if GNOME Keyring is unlocked
@@ -61,12 +66,18 @@ fn main() {
         ["logout"] => session::logout("logout"),
         ["logout", "--cancel"] => session::logout("cancel"),
         ["logout", "--now"] => session::logout("now"),
+        ["logout", "--restart"] => session::logout("restart"),
+        ["logout", "--shutdown"] => session::logout("shutdown"),
+        ["power"] => session::power_menu(),
         ["cleanup"] => session::cleanup(false),
         ["cleanup", "--wait"] => session::cleanup(true),
         ["--dry-run"] => session::dry_run(),
         // For the session's units.
         ["wallet"] => wallet::run(),
         ["wallet-warning"] => wallet::warn(),
+        ["idle", swayidle] => std::process::exit(idle::run(swayidle)),
+        ["dim"] => idle::dim(),
+        ["dim", "--undo"] => idle::undim_now(),
         ["keyring", "--autostart", name] => std::process::exit(keyring::autostart(name, false)),
         ["keyring", "--autostart", name, "--unclear"] => std::process::exit(keyring::autostart(name, true)),
         [session::HOLD] => std::process::exit(session::hold()),
