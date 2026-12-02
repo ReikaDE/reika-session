@@ -13,8 +13,11 @@
 //! again, with the option.
 //!
 //! The units are read where the generator wrote them, as it does not see
-//! the session's environment. systemd reads them again (and runs the
-//! generator) for the drop-ins, which is repeated until nothing changes.
+//! the session's environment. They may be older than the entries: the
+//! generator only runs when systemd starts or reads its units again, and
+//! systemd goes on running if the user logs in again soon. So systemd
+//! always reads its units again (and runs the generator) once, and again
+//! for the drop-ins, until nothing changes.
 //! The drop-ins are in the session's runtime folder, so no file of the
 //! user's is changed, and they are removed when the session ends. Their
 //! check does nothing outside a Reika session.
@@ -177,8 +180,8 @@ fn write(to: &Path, wanted: &BTreeMap<String, String>) -> io::Result<()> {
 
 const WHAT: &str = "the autostart units of programs that need the keyring";
 
-/// Writes the drop-ins anew, and has systemd read them (`reload`) if
-/// anything changed.
+/// Has systemd read its units (`reload`), and writes the drop-ins anew
+/// for them.
 pub fn make(files: &Files, reload: impl Fn() -> Result<(), String>) -> Result<(), String> {
     let this = entries::this(WHAT)?;
     make_with(files, &entries::programs()?, &this, reload)
@@ -191,7 +194,9 @@ fn make_with(
     reload: impl Fn() -> Result<(), String>,
 ) -> Result<(), String> {
     let generated = files.generated_dir();
-    let mut must_reload = remove(files)? > 0;
+    remove(files)?;
+    // Also without a listed program, so that autostart has every entry.
+    let mut must_reload = true;
     let mut written = BTreeMap::new();
     for _ in 0..TRIES {
         let wanted = wanted(&generated, programs, this);
@@ -415,13 +420,31 @@ mod tests {
         assert!(!to.join("app-two@autostart.service.d").exists());
         assert!(to.join("other.service.d").join(DROP_IN).exists());
 
-        // Without anything to check, systemd is not asked.
+        // Without anything to check, once, for the entries that systemd
+        // has not read yet.
         for path in fs::read_dir(&generated).unwrap() {
             let path = path.unwrap().path();
             if path.is_file() || path.is_symlink() {
                 fs::remove_file(path).unwrap();
             }
         }
-        make_with(&files, &programs(), "/r", || panic!("no reload")).unwrap();
+        reloads.set(0);
+        let count = || {
+            reloads.set(reloads.get() + 1);
+            Ok(())
+        };
+        make_with(&files, &programs(), "/r", count).unwrap();
+        assert_eq!(reloads.get(), 1);
+
+        // The only one is one that systemd has not read yet.
+        reloads.set(0);
+        make_with(&files, &programs(), "/r", || {
+            reloads.set(reloads.get() + 1);
+            late();
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(reloads.get(), 2, "once to find it, and once for its drop-in");
+        assert!(to.join("app-late@autostart.service.d").join(DROP_IN).is_file());
     }
 }

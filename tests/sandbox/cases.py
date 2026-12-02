@@ -1452,6 +1452,21 @@ def case_keyring_autostart():
         with RealUnits() as units:
             stub("test-browser")
             stub("test-app")
+            # As in A: the only listed one is new to systemd, which went on
+            # running.
+            (TMP / "wallet-open").touch()
+            service = secrets("secrets", "gnome-keyring-daemon")
+            units.entry("late", "", "test-browser")
+            assert "app-late@" not in systemctl("list-unit-files", "app-*")
+            process = start(login)
+            wait("late", lambda: ["test-browser", "late"] in [line[:2] for line in started()], 20)
+            assert (drop_ins / "app-late@autostart.service.d/reika-keyring.conf").is_file()
+            command("logout", "--now")
+            finish(process, baseline)
+            service.kill()
+            service.wait()
+            (units.autostart / "late.desktop").unlink()
+            systemctl("daemon-reload")
             units.entry("web", "", "test-browser")
             units.entry("opt", "", "test-app")
             units.entry("only-kde", "OnlyShowIn=KDE;", "test-browser")
