@@ -7,8 +7,9 @@
 //! They are copies in a folder of the session, which comes first in
 //! `XDG_DATA_DIRS`. So nothing is changed for other desktops, and nothing
 //! is written to the user's folders. **The user's own entries win, and are
-//! not checked;** the log names those. Autostart entries, terminals, and
-//! other programs that start one directly are not checked, either.
+//! not checked;** the log names those. Autostart entries have a check of
+//! their own (`autostart`). Terminals, and other programs that start one
+//! directly, are not checked.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -24,7 +25,7 @@ const SHELLS: [&str; 7] = ["ash", "bash", "dash", "fish", "ksh", "sh", "zsh"];
 const DEFAULT_DIRS: &str = "/usr/local/share:/usr/share";
 
 /// Each program, and what it is started with.
-type Programs = BTreeMap<String, String>;
+pub type Programs = BTreeMap<String, String>;
 
 fn read_programs(text: &str, programs: &mut Programs) {
     let lines = text.lines().map(str::trim);
@@ -35,7 +36,7 @@ fn read_programs(text: &str, programs: &mut Programs) {
 }
 
 /// The words of a command, and where they are. `None` if it is not clear.
-fn words(command: &str) -> Option<Vec<(String, Range<usize>)>> {
+pub fn words(command: &str) -> Option<Vec<(String, Range<usize>)>> {
     let mut words = Vec::new();
     let mut chars = command.char_indices().peekable();
     while let Some(&(start, c)) = chars.peek() {
@@ -71,7 +72,7 @@ fn words(command: &str) -> Option<Vec<(String, Range<usize>)>> {
 }
 
 /// Whether a command has the whole name of a listed program somewhere.
-fn mentions(command: &str, programs: &Programs) -> bool {
+pub fn mentions(command: &str, programs: &Programs) -> bool {
     let in_name = |c: char| c.is_alphanumeric() || "-_.".contains(c);
     command
         .split(|c: char| !in_name(c))
@@ -80,7 +81,7 @@ fn mentions(command: &str, programs: &Programs) -> bool {
 
 /// The program that a command starts, past `env` and its variables. `None`
 /// for a shell, which can start any other.
-fn program(words: &[(String, Range<usize>)]) -> Option<(&str, &Range<usize>)> {
+pub fn program(words: &[(String, Range<usize>)]) -> Option<(&str, &Range<usize>)> {
     let name = |word: &'static str| move |w: &str| w.rsplit('/').next() == Some(word);
     let mut rest = words.iter().peekable();
     if rest.next_if(|(w, _)| name("env")(w)).is_some() {
@@ -203,32 +204,47 @@ fn write(
     Ok(count)
 }
 
-/// Makes the folder anew. Returns it if it has an entry. `data_dirs` is
-/// `XDG_DATA_DIRS`.
-pub fn make(files: &Files, data_dirs: Option<&str>) -> Result<Option<String>, String> {
-    let error = |e: io::Error| format!("the menu entries of programs that need the keyring: {e}");
-    let this = std::env::current_exe().map_err(error)?;
+/// This program's path, if it can be written in a command as it is.
+pub fn this(what: &str) -> Result<String, String> {
+    let this = std::env::current_exe().map_err(|e| format!("{what}: {e}"))?;
     let this = this
         .to_str()
         .filter(|p| !p.contains(|c: char| c.is_whitespace() || "\"'\\`$%".contains(c)));
-    let this = this.ok_or("the menu entries of programs that need the keyring: odd path")?;
-    remove(files);
-    let var = |name: &str| {
-        std::env::var_os(name)
-            .map(PathBuf::from)
-            .filter(|p| p.is_absolute())
-    };
-    let home = var("HOME");
-    let in_home = |name: &str, below: &str| var(name).or_else(|| Some(home.as_ref()?.join(below)));
+    Ok(this.ok_or(format!("{what}: odd path"))?.into())
+}
+
+fn var(name: &str) -> Option<PathBuf> {
+    std::env::var_os(name)
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
+}
+
+fn in_home(name: &str, below: &str) -> Option<PathBuf> {
+    var(name).or_else(|| Some(var("HOME")?.join(below)))
+}
+
+/// The listed programs: Reika's, and the user's own.
+pub fn programs() -> Result<Programs, String> {
     let mut programs = Programs::new();
     let own = in_home("XDG_CONFIG_HOME", ".config").map(|d| d.join("reika/keyring-programs"));
     for path in [Some(list_file()), own].into_iter().flatten() {
         match fs::read_to_string(&path) {
             Ok(text) => read_programs(&text, &mut programs),
             Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-            Err(e) => return Err(error(e)),
+            Err(e) => return Err(format!("the programs that need the keyring: {e}")),
         }
     }
+    Ok(programs)
+}
+
+/// Makes the folder anew. Returns it if it has an entry. `data_dirs` is
+/// `XDG_DATA_DIRS`.
+pub fn make(files: &Files, data_dirs: Option<&str>) -> Result<Option<String>, String> {
+    let what = "the menu entries of programs that need the keyring";
+    let error = |e: io::Error| format!("{what}: {e}");
+    let this = this(what)?;
+    remove(files);
+    let programs = programs()?;
     let to = files.data_dir();
     let dirs = data_dirs.filter(|d| !d.is_empty()).unwrap_or(DEFAULT_DIRS);
     let dirs: Vec<&Path> = dirs.split(':').map(Path::new).collect();
@@ -237,7 +253,7 @@ pub fn make(files: &Files, data_dirs: Option<&str>) -> Result<Option<String>, St
         .filter(|d| d.is_absolute() && **d != *to)
         .collect();
     let user = in_home("XDG_DATA_HOME", ".local/share");
-    let count = write(&to, user.as_deref(), &dirs, &programs, this).map_err(error)?;
+    let count = write(&to, user.as_deref(), &dirs, &programs, &this).map_err(error)?;
     if count == 0 {
         remove(files);
         return Ok(None);

@@ -3,6 +3,7 @@
 
 //! Reika's session: what the login screen starts.
 
+mod autostart;
 mod bus;
 mod control;
 mod entries;
@@ -66,6 +67,8 @@ fn main() {
         // For the session's units.
         ["wallet"] => wallet::run(),
         ["wallet-warning"] => wallet::warn(),
+        ["keyring", "--autostart", name] => std::process::exit(keyring::autostart(name, false)),
+        ["keyring", "--autostart", name, "--unclear"] => std::process::exit(keyring::autostart(name, true)),
         [session::HOLD] => std::process::exit(session::hold()),
         ["-h" | "--help"] => {
             print!("{USAGE}");

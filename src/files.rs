@@ -74,6 +74,21 @@ impl Files {
         self.dir.join("reika-session.sock")
     }
 
+    #[cfg(test)]
+    pub fn at(dir: &Path) -> Files {
+        Files { dir: dir.into() }
+    }
+
+    /// Where systemd looks for units that are only there until it ends.
+    pub fn units_dir(&self) -> PathBuf {
+        self.dir.join("systemd/user")
+    }
+
+    /// Where systemd's late generators, such as the one for autostart, write.
+    pub fn generated_dir(&self) -> PathBuf {
+        self.dir.join("systemd/generator.late")
+    }
+
     pub fn data_dir(&self) -> PathBuf {
         self.dir.join("reika-data")
     }

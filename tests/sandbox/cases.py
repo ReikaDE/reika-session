@@ -683,7 +683,7 @@ def crash_running(process, also, baseline):
 
 
 STARTING = (
-    "state service old-portals held compositor-saved compositor ready changes-saved environment target"
+    "state service old-portals held compositor-saved compositor ready changes-saved environment autostart target"
 ).split()
 ENDING = "programs-ended units-ended compositor-ended portals-ended environment-back state-removed".split()
 
@@ -1436,6 +1436,98 @@ def case_scopes_and_privileges():
 NAMES = "mode comp-pid comp-env asked say say.new order part-env p ready menu-pid menu-answer menu-choices started "
 NAMES += "notifications wallet-open wallet-none trap crashed-once scope script moving prompt-answer prompts browsed"
 BASELINE = {}
+
+
+def case_keyring_autostart():
+    """Autostart entries of listed programs are checked by systemd, with
+    the units that its generator makes, and only in the session. Also one
+    that systemd only reads at the session's start."""
+    baseline = environment()
+    programs = TMP / "programs"
+    programs.write_text("test-browser\ntest-app --opt=1\n")
+    login = wallet_login("/none", REIKA_SESSION_KEYRING_PROGRAMS=str(programs))
+    drop_ins = RUNTIME / "systemd/user"
+    checked = ["web", "opt", "odd", "late"]
+    try:
+        with RealUnits() as units:
+            stub("test-browser")
+            stub("test-app")
+            units.entry("web", "", "test-browser")
+            units.entry("opt", "", "test-app")
+            units.entry("only-kde", "OnlyShowIn=KDE;", "test-browser")
+            (units.autostart / "odd.desktop").write_text(
+                f"[Desktop Entry]\nType=Application\nName=odd\nExec=sh -c \"{STUBS}/test-browser odd\"\n"
+            )
+            systemctl("daemon-reload")
+            # Not in the session, it does nothing.
+            assert command("keyring", "--autostart", "x").returncode == 0
+            # Keyring, prompt answer; what starts, and what it says.
+            situations = [
+                (None, None, ["plain"], "not running"),
+                ("open", None, ["late", "opt", "plain", "web"], ""),
+                ("locked", "unlock", ["late", "opt", "plain", "web"], ""),
+                ("locked", "cancel", ["plain"], "is locked"),
+            ]
+            for crash, (keyring, answer, starts, says) in zip((False, False, False, True), situations, strict=True):
+                what = (keyring, answer)
+                reset()
+                for name in ("wallet-open", "prompt-answer", "prompts", "notifications", "started"):
+                    (TMP / name).unlink(missing_ok=True)
+                if keyring == "open":
+                    (TMP / "wallet-open").touch()
+                if answer:
+                    (TMP / "prompt-answer").write_text(answer)
+                service = secrets("secrets", "gnome-keyring-daemon") if keyring else None
+                # systemd has no unit for it yet.
+                units.entry("late", "", "test-browser")
+                assert "app-late@" not in systemctl("list-unit-files", "app-*")
+                process = start(login)
+                for name in checked:
+                    conf = drop_ins / f"app-{name}@autostart.service.d/reika-keyring.conf"
+                    assert conf.is_file(), (what, name)
+                time_limit = systemctl("show", "-P", "TimeoutStartUSec", "app-web@autostart.service")
+                assert time_limit == "2min 30s", time_limit
+                assert "--opt=1" in systemctl("show", "-P", "ExecStart", "app-opt@autostart.service")
+                stopped = [n for n in checked if n not in starts]
+                # And the three bridges.
+                enough = lambda: len(started()) >= len(starts) + 3 and text("notifications").count("\n") >= len(stopped)  # noqa: E731
+                wait(what, enough, 20)
+                time.sleep(0.7)
+                names = sorted(line[1] for line in started() if line[0] in ("autostart", "test-browser", "test-app"))
+                expected = sorted("--opt=1" if n == "opt" else n for n in starts)
+                assert names == expected, (what, started())
+                notes = text("notifications")
+                assert notes.count("\n") == len(stopped), (what, notes)
+                assert "odd was not started|Its autostart entry has a command that Reika cannot check." in notes, notes
+                if says:
+                    for name in ("test-browser", "test-app"):
+                        assert f"{name} was not started|" in notes and says in notes, (what, notes)
+                assert "only-kde" not in notes, "skipped by its own condition first"
+                assert ("Prompt" in text("prompts")) == (keyring == "locked"), (what, text("prompts"))
+                assert not failed_units(), failed_units()
+                assert active("reika-session.target")
+                # A session of another desktop: nothing.
+                env = {**LOGIN, "XDG_CURRENT_DESKTOP": "KDE"}
+                assert run(SESSION, "keyring", "--autostart", "x", "--unclear", env=env, check=False).returncode == 0
+                assert command("keyring", "--autostart", "x", "--unclear", check=False).returncode == 126
+                if crash:
+                    process.kill()
+                    process.wait()
+                    wait("the cleanup service", lambda: not services(), 30)
+                    assert_clean(baseline)
+                else:
+                    command("logout", "--now")
+                    finish(process, baseline)
+                assert not list(drop_ins.glob("*/reika-keyring.conf")), what
+                assert "reika-keyring" not in systemctl("cat", "app-web@autostart.service"), what
+                assert not failed_units(), failed_units()
+                if service:
+                    service.kill()
+                    service.wait()
+                (units.autostart / "late.desktop").unlink()
+                systemctl("daemon-reload")
+    finally:
+        programs.unlink()
 
 
 def reset(keep_environment=False):

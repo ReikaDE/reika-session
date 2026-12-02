@@ -10,6 +10,9 @@
 //! the program does not start. KWallet is not supported yet, so nothing
 //! starts where it is used.
 //!
+//! `reika-session keyring --autostart NAME`: the same check, as systemd's
+//! condition for an autostart entry (`autostart`). It starts nothing.
+//!
 //! **This lowers the risk and does not remove it:** the keyring can be
 //! locked again right after the check, and a program that is started
 //! without this is not checked.
@@ -22,6 +25,7 @@ use std::{
 
 use crate::{
     bus::{Bus, Keyring, NO_ANSWER},
+    control, environment,
     files::{Files, log},
     scope,
 };
@@ -103,8 +107,33 @@ pub fn run(command: &[OsString]) -> i32 {
         .file_name()
         .unwrap_or(program)
         .to_string_lossy();
+    refuse(bus.ok(), &name, &problem)
+}
+
+/// systemd's condition for an autostart entry: 0 if it may start. Always
+/// 0 outside a Reika session. `unclear`: its command could not be read.
+pub fn autostart(name: &str, unclear: bool) -> i32 {
+    let reika = std::env::var("XDG_CURRENT_DESKTOP").is_ok_and(|d| d == environment::DESKTOP);
+    let files = Files::new();
+    if !reika || !files.as_ref().is_ok_and(|f| control::running(&f.socket())) {
+        return 0;
+    }
+    let bus = files.and_then(|files| Bus::connect(files.dir()));
+    let problem = match &bus {
+        _ if unclear => Some("Its autostart entry has a command that Reika cannot check.".into()),
+        Ok(bus) => problem(bus),
+        Err(e) => Some(format!("{e}.")),
+    };
+    match problem {
+        Some(problem) => refuse(bus.ok(), name, &problem),
+        None => 0,
+    }
+}
+
+/// Says why a program was not started. Returns the status for that.
+fn refuse(bus: Option<Bus>, name: &str, problem: &str) -> i32 {
     eprintln!("reika-session: {name} was not started. {problem} {ADVICE}");
-    if let Ok(bus) = bus {
+    if let Some(bus) = bus {
         let body = format!("{problem} {ADVICE}");
         if let Err(e) = bus.notify(0, &format!("{name} was not started"), &body) {
             eprintln!("reika-session: {e}");

@@ -26,6 +26,8 @@ use dbus::{
 use crate::environment::{Changes, Values};
 
 const CALL: Duration = Duration::from_secs(5);
+/// How long systemd may take to read its units again.
+const RELOAD: Duration = Duration::from_secs(30);
 const STEP: Duration = Duration::from_millis(50);
 
 const SYSTEMD: &str = "org.freedesktop.systemd1";
@@ -415,6 +417,15 @@ impl Bus {
             let _ = self.0.remove_match(token);
         }
         result
+    }
+
+    /// Has systemd read its units again, and run its generators. Returns
+    /// when it has.
+    pub fn reload(&self) -> Result<(), String> {
+        self.0
+            .with_proxy(SYSTEMD, "/org/freedesktop/systemd1", RELOAD)
+            .method_call::<(), _, _, _>(MANAGER, "Reload", ())
+            .map_err(|e| format!("reloading systemd's units: {e}"))
     }
 
     /// Forgets that units failed, and how often they were started.

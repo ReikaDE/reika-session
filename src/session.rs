@@ -29,6 +29,7 @@ use std::{
 };
 
 use crate::{
+    autostart,
     bus::{self, Bus},
     control::{self, Control},
     entries,
@@ -167,6 +168,11 @@ fn put_back(files: &Files, state: &State, compositor: Option<&Handle>, shared: b
         bus.change_environment(&back)?;
     }
     sys::step("environment-back");
+    match autostart::remove(files) {
+        Ok(0) => {}
+        Ok(_) => bus.reload().unwrap_or_else(|e| problems.push(e)),
+        Err(e) => problems.push(e),
+    }
     let left = environment::back(&state.changes, &state.before, &bus.environment()?);
     if !left.is_empty() {
         let names: Vec<&str> = left.keys().map(String::as_str).collect();
@@ -418,6 +424,9 @@ impl Session {
         sys::step("environment");
         let names: Vec<&str> = self.state.changes.keys().map(String::as_str).collect();
         log(&format!("changed in systemd's environment: {}", names.join(" ")));
+        // Before autostart. If this fails, a program could start unchecked.
+        autostart::make(&self.files, || bus.reload())?;
+        sys::step("autostart");
         let signals = &mut self.signals;
         bus.start(TARGET, TARGET_START, || signals.arrived())?;
         sys::step("target");
