@@ -922,6 +922,40 @@ def real_compositor():
     }
 
 
+MAKO = pathlib.Path("/data/mako/reika-not-in-plasma.conf")
+
+
+def case_mako_condition():
+    """The package's drop-in keeps mako out of Plasma, and an empty file of
+    the same name in ~/.config takes it away, as the README says."""
+    mako = "[Service]\nExecStart=/usr/bin/sleep infinity\n"
+    packaged = pathlib.Path.home() / ".local/share/systemd/user"
+    own = pathlib.Path.home() / ".config/systemd/user/mako.service.d" / MAKO.name
+    (packaged / "mako.service.d").mkdir(parents=True)
+    (packaged / "mako.service").write_text(mako)
+    shutil.copy(MAKO, packaged / "mako.service.d")
+
+    def starts(environment):
+        systemctl("daemon-reload")
+        systemctl("set-environment", *environment)
+        systemctl("start", "mako.service")
+        result = active("mako.service")
+        systemctl("stop", "mako.service")
+        systemctl("unset-environment", *(e.split("=")[0] for e in environment))
+        return result
+
+    try:
+        assert starts(["KDE_FULL_SESSION=false"])
+        assert not starts(["KDE_FULL_SESSION=true"])
+        own.parent.mkdir(parents=True)
+        own.write_text("")
+        assert starts(["KDE_FULL_SESSION=true"])
+    finally:
+        shutil.rmtree(packaged)
+        shutil.rmtree(own.parent, ignore_errors=True)
+        systemctl("daemon-reload")
+
+
 def case_real_compositor_and_mako():
     """The real compositor, and the real mako with its condition (a leftover
     of Plasma must not keep it out of Reika)."""
@@ -929,9 +963,9 @@ def case_real_compositor_and_mako():
         return "skipped: no reika-comp"
     if not shutil.which("mako") or not pathlib.Path("/usr/lib/systemd/user/mako.service").exists():
         return "skipped: no mako"
-    drop_in = pathlib.Path.home() / ".config/systemd/user/mako.service.d/reika.conf"
+    drop_in = pathlib.Path.home() / ".config/systemd/user/mako.service.d" / MAKO.name
     drop_in.parent.mkdir(parents=True)
-    drop_in.write_text("[Unit]\nConditionEnvironment=!KDE_FULL_SESSION=true\n")
+    shutil.copy(MAKO, drop_in)
     systemctl("daemon-reload")
     notify = ("notify-send", "--expire-time=0", "hello")
     owner = (

@@ -33,6 +33,7 @@ install: build
 install-data:
     install -Dm644 data/reika.desktop "{{destdir}}{{prefix}}/share/wayland-sessions/reika.desktop"
     install -Dm644 -t "{{destdir}}{{prefix}}/lib/systemd/user" data/units/*
+    install -Dm644 -t "{{destdir}}{{prefix}}/lib/systemd/user/mako.service.d" data/mako/*
     install -Dm644 -t "{{destdir}}{{prefix}}/share/xdg-desktop-portal" data/portals/*
     install -Dm644 -t "{{destdir}}{{prefix}}/share/reika/xdg-dark/gtk-3.0" data/xdg-dark/gtk-3.0/*
     install -Dm644 -t "{{destdir}}{{prefix}}/share/reika/keyring" data/keyring/*

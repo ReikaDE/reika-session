@@ -7,8 +7,7 @@ Part of [Reika DE](https://github.com/ReikaDE), a Wayland desktop environment.
 `reika-session.target`. At the end, it stops all of that, and puts the
 environment back. `reika-session --help` lists its commands.
 
-**Not ready for daily use.** It has not been run with a real login yet, and
-portals and sleep are not set up.
+**Not ready for daily use.** It has only been tested in virtual machines.
 
 **Do not open a browser or Electron profile in Reika that you also use in
 another desktop, such as KDE, not even once.** With another place for its
@@ -83,7 +82,7 @@ the version in them.
 | `reika-waybar.service` | Waybar, the bar | `config.jsonc` and `style.css` in `~/.config/reika/waybar/` |
 | `reika-idle.service` | swayidle, through `reika-session idle`: dims a laptop's screen, turns the screens off (wlopm), locks a minute later (swaylock), and suspends. Plugged in or without a battery: after 5, 10, 11, and 15 minutes; on battery: 2, 5, 6, and 10; at 10 % or less: 1, 2, 3, and 5 | `~/.config/reika/idle/swayidle.conf`, for every power supply (see `/usr/share/reika/idle/swayidle.example.conf`) |
 | `reika-polkit-agent.service` | polkit-gnome | |
-| `mako.service` | mako, notifications (mako's own unit) | `~/.config/mako/config` |
+| `mako.service` | mako, notifications (mako's own unit, kept out of Plasma) | `~/.config/mako/config` |
 
 To turn one off: `systemctl --user mask reika-waybar.service`, for example.
 If you have enabled Waybar's own `waybar.service`, turn one of them off, or
@@ -130,18 +129,113 @@ org.gnome.desktop.interface color-scheme prefer-dark`), from the next login.
 
 ## Installing
 
-On Arch Linux, build the packages `reika-theme`, `reika-comp`, and
-`reika-session`, in this order, each in the `packaging/arch` folder of its
-repository. `REIKA_SRC` builds what is committed in a checkout. Without it,
-they get the latest commit from GitHub:
+Reika is for Arch Linux and distributions based on it. It needs systemd,
+and `dbus-broker` as the user's D-Bus (`dbus-broker-units`, the default on
+Arch).
+
+There are five packages. `reika-desktop` has no files: it brings in what a
+working desktop needs (portals, PipeWire, Xwayland, polkit's prompt, the
+bar, the launcher, locking, and a Secret Service), and names the rest as
+optional. **No package changes anything in `/etc` or in your home folder,
+or enables a login screen.**
+
+**Building them:** `reika-theme`, `reika-fonts`, `reika-comp`, and
+`reika-session` (which also makes `reika-desktop`), in this order, each in
+the `packaging/arch` folder of its repository. Do the steps below that come
+before the packages first. `REIKA_SRC` builds what is committed in a
+checkout. Without it, they get the latest commit from GitHub:
 
 ```sh
 REIKA_SRC=~/ReikaDE/reika-session makepkg -si
 ```
 
 With Rust from rustup, add `-d`. Building needs several GB, so do not build
-in a `/tmp` that is in memory. The packages change nothing in `/etc`, and
-do not enable a login screen. Choose *Reika* in yours.
+in a `/tmp` that is in memory. **Packages that you were given** are
+installed together instead:
+
+```sh
+sudo pacman -U reika-*.pkg.tar.zst
+```
+
+### Only Reika
+
+On a system without another desktop:
+
+1. **Before the packages:** GNOME Keyring keeps passwords, mako shows
+   notifications, and Alacritty is the terminal of Meta+Enter. Without
+   GNOME Keyring first, pacman asks which password service to use.
+
+   ```sh
+   sudo pacman -S --needed gnome-keyring mako alacritty
+   ```
+
+2. The packages, as above.
+3. **The keyring's password is your login's,** with three lines that you
+   add yourself. At the end of the login screen's file in `/etc/pam.d`
+   (`/etc/pam.d/greetd` for greetd):
+
+   ```
+   auth       optional   pam_gnome_keyring.so
+   session    optional   pam_gnome_keyring.so auto_start
+   ```
+
+   At the end of `/etc/pam.d/passwd`, so that `passwd` changes both:
+
+   ```
+   password   optional   pam_gnome_keyring.so use_authtok
+   ```
+
+   **Without them,** every login asks for the keyring's password. Do not
+   log in automatically: that leaves a prompt, or a keyring without a
+   password that anyone who can read the disk can read.
+4. **A login screen,** if you have none. Any that lists Wayland sessions
+   works. For example, greetd with tuigreet:
+
+   ```sh
+   sudo pacman -S greetd greetd-tuigreet
+   ```
+
+   In `/etc/greetd/config.toml`, under `[default_session]`:
+
+   ```toml
+   command = "tuigreet --time --remember --remember-session --sessions /usr/share/wayland-sessions"
+   ```
+
+   Then `sudo systemctl enable greetd`, and restart.
+5. Choose **Reika** in the login screen.
+
+### Beside KDE
+
+**Keep KWallet, and do not install GNOME Keyring:** it takes KWallet's
+place, also in Plasma. `reika-desktop` takes KWallet as its Secret
+Service. `kwallet-pam`, which Plasma has, opens the wallet at login.
+Install the packages, log out, and choose **Reika** in the login screen.
+
+- **mako is optional here.** If it is installed, `reika-session` keeps it
+  out of Plasma (`/usr/lib/systemd/user/mako.service.d/reika-not-in-plasma.conf`),
+  as otherwise it can take Plasma's notifications. To use mako in Plasma
+  as well, put an empty file of the same name in
+  `~/.config/systemd/user/mako.service.d/`.
+- **Do not open a browser or Electron profile in Reika that you also use in
+  KDE.** See "Browsers, Electron programs, and the keyring", and its limits.
+- **If a password prompt comes up when a browser starts, do not cancel
+  it.** A browser that starts without its key can lose its cookies and
+  passwords for good.
+
+### Going back
+
+Choose another session in the login screen. To remove Reika:
+
+```sh
+sudo pacman -Rns reika-desktop reika-session reika-comp reika-fonts reika-theme
+```
+
+Then take out the PAM lines that you added, and the login screen that you
+enabled (`sudo systemctl disable greetd`, and enable the one from before).
+`mako`, `gnome-keyring`, and `alacritty` stay installed until you remove
+them, and GNOME Keyring's passwords stay in `~/.local/share/keyrings`.
+Reika leaves nothing in your systemd. Its log (`~/.local/state/reika`)
+and your own settings (`~/.config/reika`) stay until you delete them.
 
 ## Building
 

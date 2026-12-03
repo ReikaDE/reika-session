@@ -8,55 +8,93 @@
 #
 # Rust from rustup in your home folder is no package: add -d to skip the
 # check for it.
+#
+# Two packages: reika-session, and reika-desktop, which has no files and
+# brings in what a working desktop needs.
 
-pkgname=reika-session
+pkgbase=reika-session
+pkgname=(reika-session reika-desktop)
 pkgver=0.1.0.r0.g0000000
 pkgrel=1
 pkgdesc="Reika DE's session"
 arch=(x86_64)
 url="https://github.com/ReikaDE/reika-session"
 license=(GPL-3.0-or-later)
-depends=(reika-comp dbus dbus-broker glibc libgcc systemd)
 makedepends=(cargo git just)
-optdepends=('waybar: the bar'
-            'mako: notifications'
-            'fuzzel: the launcher, and the menu while a logout waits'
-            'swayidle: locking and turning the screens off when idle'
-            'swaylock: locking'
-            'wlopm: turning the screens off when idle'
-            'polkit-gnome: password prompts of polkit'
-            'alacritty: the terminal of Meta+Enter'
-            'xdg-desktop-portal-gtk: file pickers and other portals'
-            'xdg-desktop-portal-wlr: screen sharing and screenshots'
-            'gnome-keyring: passwords, only where KWallet is not used'
-            'kwallet-pam: passwords, where KWallet is used')
 options=(!debug !lto)
-source=("${pkgname}::git+${REIKA_SRC:+file://}${REIKA_SRC:-ssh://git@github.com/ReikaDE/reika-session.git}")
+source=("${pkgbase}::git+${REIKA_SRC:+file://}${REIKA_SRC:-ssh://git@github.com/ReikaDE/reika-session.git}")
 sha256sums=(SKIP)
 
 pkgver() {
-  cd "${pkgname}"
+  cd "${pkgbase}"
   printf '0.1.0.r%s.g%s' "$(git rev-list --count HEAD)" "$(git rev-parse --short=7 HEAD)"
 }
 
+# The folders of the build, with the builder's name in them, stay out of
+# the program (they would be in its messages). The same flags for the
+# tests, or cargo builds everything again.
+_paths() {
+  local remap="--remap-path-prefix=${srcdir}=/build --remap-path-prefix=${CARGO_HOME:-${HOME}/.cargo}=/cargo"
+  [[ " ${RUSTFLAGS:-} " == *" ${remap} "* ]] || export RUSTFLAGS="${RUSTFLAGS:-} ${remap}"
+}
+
 prepare() {
-  cd "${pkgname}"
+  cd "${pkgbase}"
   cargo fetch --locked --target "$(rustc -vV | sed -n 's/^host: //p')"
 }
 
 build() {
-  cd "${pkgname}"
+  cd "${pkgbase}"
+  _paths
   CARGO_TARGET_DIR=target cargo build --release --frozen
 }
 
 check() {
-  cd "${pkgname}"
+  cd "${pkgbase}"
+  _paths
   CARGO_TARGET_DIR=target cargo test --release --frozen
 }
 
-package() {
-  cd "${pkgname}"
+package_reika-session() {
+  # dbus-broker-units: the D-Bus of the user's systemd must take systemd's
+  # environment, which dbus-daemon does not.
+  depends=(reika-comp dbus dbus-broker-units glibc libgcc systemd)
+  optdepends=('waybar: the bar'
+              'mako: notifications'
+              'fuzzel: the launcher, and the menus of the session'
+              'swayidle: locking and turning the screens off when idle'
+              'swaylock: locking'
+              'wlopm: turning the screens off when idle'
+              'polkit-gnome: password prompts of polkit'
+              'alacritty: the terminal of Meta+Enter'
+              'xdg-desktop-portal-gtk: file pickers and other portals'
+              'xdg-desktop-portal-wlr: screen sharing and screenshots'
+              'gnome-keyring: passwords, only where KWallet is not used'
+              'kwallet-pam: passwords, where KWallet is used')
+
+  cd "${pkgbase}"
   install -Dm755 target/release/reika-session "${pkgdir}/usr/bin/reika-session"
   just destdir="${pkgdir}" prefix=/usr install-data
   install -Dm644 -t "${pkgdir}/usr/share/licenses/${pkgname}" LICENSES/GPL-3.0-or-later.txt
+}
+
+package_reika-desktop() {
+  pkgdesc="Reika DE, with what a working desktop needs"
+  arch=(any)
+  # Nothing here may change another desktop, such as Plasma, by being
+  # installed. org.freedesktop.secrets: GNOME Keyring where only Reika is
+  # used, and KWallet where KDE is.
+  depends=(reika-theme reika-fonts reika-comp "reika-session=${pkgver}-${pkgrel}"
+           org.freedesktop.secrets
+           xdg-desktop-portal xdg-desktop-portal-gtk xdg-desktop-portal-wlr
+           pipewire wireplumber xorg-xwayland polkit polkit-gnome
+           waybar fuzzel swayidle swaylock wlopm)
+  optdepends=('mako: notifications, needed without another desktop (kept out of Plasma)'
+              'gnome-keyring: the Secret Service where only Reika is used, never where KWallet is'
+              'pipewire-pulse: sound for programs that use PulseAudio, such as browsers'
+              'greetd-tuigreet: a login screen (any that lists Wayland sessions works)'
+              'alacritty: the terminal of Meta+Enter'
+              'fcitx5: input methods'
+              'fcitx5-mozc: Japanese input'
+              'brightnessctl: keys for brightness')
 }
