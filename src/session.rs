@@ -47,9 +47,10 @@ const GRAPHICAL_PRE: &str = "graphical-session-pre.target";
 const PORTALS: [&str; 2] = ["xdg-desktop-portal*.service", "*-xdg-desktop-portal-*.service"];
 /// What can have failed as the compositor went away. The next login must
 /// not start with that.
-const BRIDGES: [&str; 6] = [
+const BRIDGES: [&str; 7] = [
     "reika-wallet.service",
     "reika-wallet-warning.service",
+    "reika-shell.service",
     "reika-waybar.service",
     "reika-idle.service",
     "reika-polkit-agent.service",
@@ -425,7 +426,8 @@ fn choose(prompt: &str, choices: &[&str]) -> Result<Option<String>, String> {
     Ok(choices.contains(&chosen.as_str()).then_some(chosen))
 }
 
-/// `reika-session power`, from the bar: a choice, and then a question.
+/// `reika-session power`, from the launcher or the bar: a choice, and then a
+/// question.
 pub fn power_menu() -> Result<(), String> {
     let Some(choice) = choose("Power: ", &[LOG_OUT, SUSPEND, RESTART, SHUT_DOWN])? else {
         return Ok(());

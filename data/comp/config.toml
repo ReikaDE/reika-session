@@ -7,7 +7,8 @@
 version = 1
 
 [bindings]
-# Programs that fuzzel starts end when you log out, as all others do.
-"Meta" = "spawn fuzzel --launch-prefix='reika-session run --'"
+# Reika's launcher, or fuzzel where the shell does not run. Programs that
+# either starts end when you log out, as all others do.
+"Meta" = "launcher fuzzel --launch-prefix='reika-session run --'"
 "Meta+Return" = "spawn alacritty"
 "Meta+F" = "fullscreen"

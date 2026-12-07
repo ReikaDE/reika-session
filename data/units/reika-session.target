@@ -12,7 +12,8 @@
 # waits for graphical-session.target, which waits for this.
 #
 # Every service does nothing if its program is not installed. To turn one
-# off: systemctl --user mask reika-waybar.service (for example).
+# off: systemctl --user mask reika-idle.service (for example). Waybar runs
+# only where the shell does not: mask reika-shell.service to have Waybar.
 
 [Unit]
 Description=Reika session
@@ -24,5 +25,5 @@ Wants=graphical-session-pre.target
 After=graphical-session-pre.target
 Wants=reika-wallet.service reika-wallet-warning.service
 Wants=xdg-desktop-autostart.target
-Wants=reika-waybar.service reika-idle.service reika-polkit-agent.service
+Wants=reika-shell.service reika-waybar.service reika-idle.service reika-polkit-agent.service
 Wants=mako.service

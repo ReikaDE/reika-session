@@ -1005,6 +1005,7 @@ def case_real_compositor_and_mako():
 UNITS = pathlib.Path.home() / ".config/systemd/user"
 STUBS = TMP / "bridges"
 BRIDGES = {
+    "/usr/lib/reika-shell/reika-shell": "shell",
     "/usr/bin/waybar": "waybar",
     "/usr/bin/swayidle": "swayidle",
     "/usr/lib/polkit-gnome/polkit-gnome-authentication-agent-1": "polkit",
@@ -1105,14 +1106,16 @@ def case_real_units():
         assert lines[0] == ["init", "wayland-test"], lines
         assert lines[1] == ["handed-over"], lines
         rest = sorted(line[0] for line in lines[2:])
-        assert rest == ["autostart", "polkit", "swayidle", "waybar"], lines
+        # Waybar only where the shell does not run.
+        assert rest == ["autostart", "polkit", "shell", "swayidle"], lines
+        assert not active("reika-waybar.service")
         assert all(line[-1] == "wayland-test" for line in lines if len(line) > 1), lines
         assert "KWallet is open" in LOG.read_text()
         assert not text("notifications"), "nothing to warn about"
         assert active("mako.service") and not failed_units(), failed_units()
         command("logout", "--now")
         assert process.wait(30) == 0, LOG.read_text()
-        for unit in ("reika-waybar.service", "mako.service", "reika-wallet.service", "app-plain@autostart.service"):
+        for unit in ("reika-shell.service", "mako.service", "reika-wallet.service", "app-plain@autostart.service"):
             assert not active(unit), unit
         assert not failed_units(), failed_units()
         service.kill()
@@ -1480,7 +1483,7 @@ def case_missing_programs():
         # Also a warning that nobody can show.
         process = start(wallet_login(STUBS / "opens"))
         wait("autostart", lambda: any(s[0] == "autostart" for s in started()))
-        for unit in ("reika-waybar", "reika-idle", "reika-polkit-agent"):
+        for unit in ("reika-shell", "reika-waybar", "reika-idle", "reika-polkit-agent"):
             assert systemctl("show", "-P", "ConditionResult", f"{unit}.service") == "no", unit
         wait("the warning to give up", lambda: "was not shown" in LOG.read_text(), 25)
         wait("the unit", lambda: not active("reika-wallet-warning.service"))
@@ -1493,17 +1496,18 @@ def case_missing_programs():
 def case_bridge_crashes():
     """It comes back, and stops trying at its limit."""
     with RealUnits():
-        stub("waybar", "[ -e /tmp/crashed-once ] && exec sleep infinity; touch /tmp/crashed-once; exit 3")
+        stub("shell", "[ -e /tmp/crashed-once ] && exec sleep infinity; touch /tmp/crashed-once; exit 3")
         stub("swayidle", "exit 3")
         systemctl("daemon-reload")
         for _ in range(2):
             reset()
             process = start(wallet_login("/none"))
-            wait("the bar, again", lambda: [s[0] for s in started()].count("waybar") == 2)
+            wait("the shell, again", lambda: [s[0] for s in started()].count("shell") == 2)
             wait("the limit", lambda: "reika-idle.service" in failed_units(), 20)
             assert [s[0] for s in started()].count("swayidle") == 4, started()
             time.sleep(1.5)
-            assert active("reika-waybar.service"), "still there"
+            assert active("reika-shell.service"), "still there"
+            assert "waybar" not in [s[0] for s in started()], "no second bar"
             assert [s[0] for s in started()].count("swayidle") == 4, "no more tries"
             # mako comes back with the next notification.
             systemctl("kill", "--signal=KILL", "mako.service")
@@ -1515,6 +1519,31 @@ def case_bridge_crashes():
             command("logout", "--now")
             # The next login (the second round) can start all of them again.
             assert process.wait(30) == 0 and not failed_units(), failed_units()
+
+
+def case_waybar_instead():
+    """Waybar runs where the shell is not installed, or is masked."""
+    with RealUnits():
+        (STUBS / "shell").unlink()
+        systemctl("daemon-reload")
+        process = start(wallet_login("/none"))
+        wait("the bar", lambda: any(s[0] == "waybar" for s in started()))
+        assert systemctl("show", "-P", "ConditionResult", "reika-shell.service") == "no"
+        command("logout", "--now")
+        assert process.wait(30) == 0 and not failed_units(), failed_units()
+
+        reset()
+        stub("shell")
+        masked = UNITS / "reika-shell.service"
+        masked.unlink()
+        masked.symlink_to("/dev/null")
+        systemctl("daemon-reload")
+        assert systemctl("show", "-P", "LoadState", "reika-shell.service") == "masked"
+        process = start(wallet_login("/none"))
+        wait("the bar", lambda: any(s[0] == "waybar" for s in started()))
+        assert "shell" not in [s[0] for s in started()]
+        command("logout", "--now")
+        assert process.wait(30) == 0 and not failed_units(), failed_units()
 
 
 def case_scopes_and_privileges():

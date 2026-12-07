@@ -35,9 +35,9 @@ KWallet's place, also in Plasma.
   first, and move their main process out of Reika's scope. So it is also
   found there, but another desktop's programs are left alone. After 7 of
   the 10 seconds, systemd ends the rest.
-- **Restart and shut down from the bar's power menu** (or `reika-session
-  logout --restart` and `--shutdown`) **log out first,** with the same
-  wait. logind is asked only once the session has ended, and never after a
+- **Restart and shut down from the power menu** (the launcher's or the
+  bar's, or `reika-session logout --restart` and `--shutdown`) **log out
+  first,** with the same wait. logind is asked only once the session has ended, and never after a
   cancel or a signal; it respects other users' logins and inhibitors. If it
   refuses, the login screen comes back. Every choice of the menu (log out,
   suspend, restart, shut down) asks first.
@@ -73,32 +73,35 @@ the version in them.
    (15 if something hangs). It never starts a password service.
 2. `graphical-session.target`
 3. **XDG autostart,** which also starts fcitx5, and these programs. Each is
-   left out if it is not installed. After a crash, the first three are
+   left out if it is not installed. After a crash, the first four are
    started again, up to three times in a minute. mako comes back with the
    next notification.
 
 | Unit | Program | Your own settings |
 | --- | --- | --- |
-| `reika-waybar.service` | Waybar, the bar | `config.jsonc` and `style.css` in `~/.config/reika/waybar/` |
+| `reika-shell.service` | `reika-shell`: the panel, the launcher, and the desktop | `~/.config/reika/shell/shell.toml` |
+| `reika-waybar.service` | Waybar, a bar, only where the shell does not run as the session starts (not installed, or masked) | `config.jsonc` and `style.css` in `~/.config/reika/waybar/` |
 | `reika-idle.service` | swayidle, through `reika-session idle`: dims a laptop's screen, turns the screens off (wlopm), locks a minute later (swaylock), and suspends. Plugged in or without a battery: after 5, 10, 11, and 15 minutes; on battery: 2, 5, 6, and 10; at 10 % or less: 1, 2, 3, and 5 | `~/.config/reika/idle/swayidle.conf`, for every power supply (see `/usr/share/reika/idle/swayidle.example.conf`) |
 | `reika-polkit-agent.service` | polkit-gnome | |
 | `mako.service` | mako, notifications (mako's own unit, kept out of Plasma) | `~/.config/mako/config` |
 
-To turn one off: `systemctl --user mask reika-waybar.service`, for example.
-If you have enabled Waybar's own `waybar.service`, turn one of them off, or
-there are two bars.
+To turn one off: `systemctl --user mask reika-idle.service`, for example.
+To have Waybar instead of the shell: `systemctl --user mask
+reika-shell.service`. If you have enabled Waybar's own `waybar.service`,
+turn it off, or there are two bars.
 
 `/usr/share/reika/comp/config.toml` has these keys, and your own settings
 for the compositor win over them:
 
 | Key | Does |
 | --- | --- |
-| Meta | fuzzel |
+| Meta | The shell's launcher; fuzzel where the shell does not run |
 | Meta+Enter | Alacritty |
 | Meta+F | Fullscreen |
 | Ctrl+Alt+Backspace | Log out (one of the compositor's own keys) |
 
-**Programs that you start with keys or from fuzzel end when you log out,**
+**Programs that you start with keys, from the launcher, or from fuzzel end
+when you log out,**
 also `tmux` and long jobs in a terminal. To keep one: `loginctl
 enable-linger`, and start it with `systemd-run --user`. Keys that also work
 while locked start their programs without this.

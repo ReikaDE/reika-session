@@ -59,9 +59,10 @@ package_reika-session() {
   # dbus-broker-units: the D-Bus of the user's systemd must take systemd's
   # environment, which dbus-daemon does not.
   depends=(reika-comp dbus dbus-broker-units glibc libgcc systemd)
-  optdepends=('waybar: the bar'
+  optdepends=('reika-shell: the panel, the launcher, and the desktop'
+              'waybar: a bar, where the shell does not run'
               'mako: notifications'
-              'fuzzel: the launcher, and the menus of the session'
+              'fuzzel: the menus of the session, and a launcher where the shell does not run'
               'swayidle: locking and turning the screens off when idle'
               'swaylock: locking'
               'wlopm: turning the screens off when idle'
@@ -88,8 +89,9 @@ package_reika-desktop() {
            org.freedesktop.secrets
            xdg-desktop-portal xdg-desktop-portal-gtk xdg-desktop-portal-wlr
            pipewire wireplumber xorg-xwayland polkit polkit-gnome
-           waybar fuzzel swayidle swaylock wlopm)
+           reika-shell fuzzel swayidle swaylock wlopm)
   optdepends=('mako: notifications, needed without another desktop (kept out of Plasma)'
+              'waybar: a bar, where the shell does not run'
               'gnome-keyring: the Secret Service where only Reika is used, never where KWallet is'
               'pipewire-pulse: sound for programs that use PulseAudio, such as browsers'
               'greetd-tuigreet: a login screen (any that lists Wayland sessions works)'

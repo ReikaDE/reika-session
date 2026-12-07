@@ -2,15 +2,21 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 
 [Unit]
-Description=Bar (Waybar)
+Description=Bar (Waybar), where Reika's shell does not run
 PartOf=graphical-session.target
 Requisite=graphical-session.target
 After=graphical-session.target
+# After the shell's start, so the check below sees whether it runs.
+After=reika-shell.service
 ConditionFileIsExecutable=/usr/bin/waybar
 StartLimitIntervalSec=60
 StartLimitBurst=4
 
 [Service]
+# Only when the shell does not run (not installed, masked, or given up
+# after crashes): never two bars. This is checked when Waybar starts; it
+# does not take over from a shell that ends later.
+ExecCondition=/bin/sh -c 'case "$$(systemctl --user show -P ActiveState reika-shell.service)" in inactive|failed) exit 0 ;; *) exit 1 ;; esac'
 ExecStart=/bin/sh -c 'dir="$${XDG_CONFIG_HOME:-$$HOME/.config}/reika/waybar"; [ -r "$$dir/config.jsonc" ] || dir=/usr/share/reika/waybar; exec /usr/bin/waybar -c "$$dir/config.jsonc" -s "$$dir/style.css"'
 Restart=on-failure
 RestartSec=1
