@@ -15,7 +15,7 @@ sock = socket.socket(fileno=int(os.environ["REIKA_SESSION_FD"]))
 
 def message(kind, *fields):
     body = b"".join(os.fsencode(f) + b"\0" for f in fields)
-    return bytes([1, kind]) + len(fields).to_bytes(2, "little") + body
+    return bytes([2, kind]) + len(fields).to_bytes(2, "little") + body
 
 
 def ended(*_):
@@ -49,7 +49,7 @@ if mode == "half":
     sock.close()
     time.sleep(60)
 if mode == "bad":
-    for bad in (b"", b"\x01", b"\x02" + report[1:], report[:-1], b"\x01" * 70000, message(99)):
+    for bad in (b"", b"\x02", b"\x03" + report[1:], report[:-1], b"\x02" * 70000, message(99)):
         sock.send(bad)
 sock.send(report)
 

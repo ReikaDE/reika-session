@@ -10,14 +10,18 @@ mod entries;
 mod environment;
 mod files;
 mod idle;
+mod inhibit;
 mod keyring;
+mod logind;
 mod logout;
+mod policy;
 mod power;
 mod programs;
 mod scope;
 mod session;
 mod sys;
 mod wallet;
+mod wayland;
 // The same file as in reika-comp, which uses the other half.
 #[cfg_attr(not(test), allow(dead_code))]
 mod wire;
@@ -75,7 +79,8 @@ fn main() {
         // For the session's units.
         ["wallet"] => wallet::run(),
         ["wallet-warning"] => wallet::warn(),
-        ["idle", swayidle] => std::process::exit(idle::run(swayidle)),
+        ["idle"] => std::process::exit(idle::run(None)),
+        ["idle", swayidle] => std::process::exit(idle::run(Some(swayidle))),
         ["dim"] => idle::dim(),
         ["dim", "--undo"] => idle::undim_now(),
         ["keyring", "--autostart", name] => std::process::exit(keyring::autostart(name, false)),

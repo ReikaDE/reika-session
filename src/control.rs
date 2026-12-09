@@ -1,9 +1,9 @@
 // SPDX-FileCopyrightText: 2026 ReikaDE contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The commands of `reika-session logout`. They go to a socket that the
-//! running session listens on, not to a process number in a file, so they
-//! cannot reach anything else.
+//! The commands of `reika-session logout`, and the idle policy's `lock`.
+//! They go to a socket that the running session listens on, not to a
+//! process number in a file, so they cannot reach anything else.
 
 use std::{
     fs,
@@ -32,9 +32,17 @@ pub struct Control {
     path: PathBuf,
 }
 
+/// What a command asks for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Asked {
+    Logout(Input),
+    /// Lock the session, and answer once it is locked.
+    Lock,
+}
+
 /// A command, and where its answer goes.
 pub struct Command {
-    pub input: Input,
+    pub asked: Asked,
     stream: UnixStream,
 }
 
@@ -80,9 +88,14 @@ impl Control {
             b"now\n" => Input::Now,
             b"restart\n" => Input::LogoutThen(Then::Restart),
             b"shutdown\n" => Input::LogoutThen(Then::ShutDown),
+            b"lock\n" => {
+                let asked = Asked::Lock;
+                return Some(Command { asked, stream });
+            }
             _ => return None,
         };
-        Some(Command { input, stream })
+        let asked = Asked::Logout(input);
+        Some(Command { asked, stream })
     }
 }
 
@@ -99,6 +112,11 @@ pub fn running(path: &Path) -> bool {
 
 /// Sends a command to the running session, and returns its answer.
 pub fn send(path: &Path, command: &str) -> Result<String, String> {
+    send_within(path, command, Duration::from_secs(10))
+}
+
+/// The same, with a time limit for the answer.
+pub fn send_within(path: &Path, command: &str, time: Duration) -> Result<String, String> {
     let mut stream = match UnixStream::connect(path) {
         Ok(stream) => stream,
         Err(e)
@@ -112,7 +130,7 @@ pub fn send(path: &Path, command: &str) -> Result<String, String> {
         Err(e) => return Err(format!("no connection to the session: {e}")),
     };
     let mut talk = || {
-        stream.set_read_timeout(Some(Duration::from_secs(10)))?;
+        stream.set_read_timeout(Some(time))?;
         stream.write_all(format!("{command}\n").as_bytes())?;
         let mut answer = String::new();
         stream.read_to_string(&mut answer).map(|_| answer)
@@ -142,17 +160,18 @@ mod tests {
         let mode = fs::metadata(&path).unwrap().permissions().mode();
         assert_eq!(mode & 0o777, 0o600);
         assert!(control.command().is_none(), "nobody asked");
-        for (text, input) in [
-            ("logout", Input::Logout),
-            ("cancel", Input::Cancel),
-            ("now", Input::Now),
+        for (text, asked) in [
+            ("logout", Asked::Logout(Input::Logout)),
+            ("cancel", Asked::Logout(Input::Cancel)),
+            ("now", Asked::Logout(Input::Now)),
+            ("lock", Asked::Lock),
         ] {
             let path = path.clone();
             let client = std::thread::spawn(move || send(&path, text));
             let mut poll = [sys::poll_fd(control.fd(), libc::POLLIN)];
             sys::wait(&mut poll, Some(Duration::from_secs(5))).unwrap();
             let command = control.command().unwrap();
-            assert_eq!(command.input, input);
+            assert_eq!(command.asked, asked);
             command.answer("yes");
             assert_eq!(client.join().unwrap(), Ok("yes".into()));
         }

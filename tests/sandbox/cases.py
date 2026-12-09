@@ -1007,7 +1007,7 @@ STUBS = TMP / "bridges"
 BRIDGES = {
     "/usr/lib/reika-shell/reika-shell": "shell",
     "/usr/bin/waybar": "waybar",
-    "/usr/bin/swayidle": "swayidle",
+    "/usr/bin/reika-session idle": "idle",
     "/usr/lib/polkit-gnome/polkit-gnome-authentication-agent-1": "polkit",
 }
 
@@ -1027,9 +1027,9 @@ class RealUnits:
         STUBS.mkdir()
         for unit in pathlib.Path("/data/units").iterdir():
             text = unit.read_text()
-            text = text.replace("/usr/bin/reika-session", SESSION).replace("/usr/share/reika", "/data")
             for path, name in BRIDGES.items():
                 text = text.replace(path, str(STUBS / name))
+            text = text.replace("/usr/bin/reika-session", SESSION).replace("/usr/share/reika", "/data")
             (UNITS / unit.name).write_text(text)
         if self.bridges:
             for name in BRIDGES.values():
@@ -1107,7 +1107,7 @@ def case_real_units():
         assert lines[1] == ["handed-over"], lines
         rest = sorted(line[0] for line in lines[2:])
         # Waybar only where the shell does not run.
-        assert rest == ["autostart", "polkit", "shell", "swayidle"], lines
+        assert rest == ["autostart", "idle", "polkit", "shell"], lines
         assert not active("reika-waybar.service")
         assert all(line[-1] == "wayland-test" for line in lines if len(line) > 1), lines
         assert "KWallet is open" in LOG.read_text()
@@ -1478,12 +1478,15 @@ def case_keyring_entries():
 def case_missing_programs():
     """Without any of them, the session starts, and no unit has failed."""
     with RealUnits(bridges=False, mako=False):
+        # The idle policy is reika-session itself, which is always there.
+        stub("idle")
         systemctl("daemon-reload")
         stub("opens", "true")
         # Also a warning that nobody can show.
         process = start(wallet_login(STUBS / "opens"))
         wait("autostart", lambda: any(s[0] == "autostart" for s in started()))
-        for unit in ("reika-shell", "reika-waybar", "reika-idle", "reika-polkit-agent"):
+        # reika-idle.service is reika-session itself, which is always there.
+        for unit in ("reika-shell", "reika-waybar", "reika-polkit-agent"):
             assert systemctl("show", "-P", "ConditionResult", f"{unit}.service") == "no", unit
         wait("the warning to give up", lambda: "was not shown" in LOG.read_text(), 25)
         wait("the unit", lambda: not active("reika-wallet-warning.service"))
@@ -1497,18 +1500,18 @@ def case_bridge_crashes():
     """It comes back, and stops trying at its limit."""
     with RealUnits():
         stub("shell", "[ -e /tmp/crashed-once ] && exec sleep infinity; touch /tmp/crashed-once; exit 3")
-        stub("swayidle", "exit 3")
+        stub("idle", "exit 3")
         systemctl("daemon-reload")
         for _ in range(2):
             reset()
             process = start(wallet_login("/none"))
             wait("the shell, again", lambda: [s[0] for s in started()].count("shell") == 2)
             wait("the limit", lambda: "reika-idle.service" in failed_units(), 20)
-            assert [s[0] for s in started()].count("swayidle") == 4, started()
+            assert [s[0] for s in started()].count("idle") == 4, started()
             time.sleep(1.5)
             assert active("reika-shell.service"), "still there"
             assert "waybar" not in [s[0] for s in started()], "no second bar"
-            assert [s[0] for s in started()].count("swayidle") == 4, "no more tries"
+            assert [s[0] for s in started()].count("idle") == 4, "no more tries"
             # mako comes back with the next notification.
             systemctl("kill", "--signal=KILL", "mako.service")
             wait("mako to be gone", lambda: not active("mako.service"))
@@ -1558,7 +1561,9 @@ def case_scopes_and_privileges():
     config = TMP / "config/comp/config.toml"
     config.parent.mkdir(parents=True, exist_ok=True)
     own = pathlib.Path("/data/comp/config.toml").read_text()
-    config.write_text(f'{own}\n[privileged]\n"{info}" = ["windows"]\n')
+    # Reika's own settings end with their [privileged] table.
+    assert own.rsplit("\n[", 1)[-1].startswith("privileged]"), own
+    config.write_text(f'{own}"{info}" = ["windows"]\n')
     code = "cat /proc/self/cgroup > /tmp/scope; pwd >> /tmp/scope; (cat /proc/self/cgroup) >> /tmp/scope"
     (TMP / "script").write_text(
         f"exec {info} > /tmp/info-listed; touch /tmp/info-1\n"
@@ -1593,7 +1598,7 @@ def case_scopes_and_privileges():
 
 NAMES = "mode comp-pid comp-env asked say say.new order part-env p ready menu-pid menu-answer menu-choices started "
 NAMES += "notifications wallet-open wallet-none trap crashed-once scope script moving prompt-answer prompts browsed"
-NAMES += " logind logind-refuse idle-configs idle-paths"
+NAMES += " logind logind-refuse idle-paths logind-events logind-idle comp.log"
 BASELINE = {}
 
 
@@ -1704,48 +1709,287 @@ def case_keyring_autostart():
         programs.unlink()
 
 
-def case_idle_profiles():
-    """swayidle gets the times of the power supply, and again when it
-    changes; the user's own settings are used as they are."""
-    power = TMP / "power"
+IDLE_OWN = pathlib.Path.home() / ".config/reika/idle"
+EFFECTS = {"Dim", "Undim", "ScreensOff", "ScreensOn", "Lock", "Suspend", "LockAndWait", "ReleaseSleep", "TakeSleep",
+           "Restart"}
+
+
+def idle_compositor():
+    """The real compositor, with its log in /tmp/comp.log, and the
+    privilege that reika-session needs to turn the screens off."""
+    login = real_compositor()
+    (TMP / "real-bin/reika-comp").write_text(
+        "#!/bin/sh\necho $$ > /tmp/comp-pid\n"
+        "exec /reika-comp --backend headless --output 1280x720 --no-xwayland 2>>/tmp/comp.log\n"
+    )
+    config = TMP / "idle-config/comp"
+    config.mkdir(parents=True, exist_ok=True)
+    (config / "config.toml").write_text(f'version = 1\n[privileged]\n"{SESSION}" = ["outputs"]\n')
+    return {**login, "REIKA_CONFIG_DIR": str(TMP / "idle-config")}
+
+
+class FakeLogind:
+    """A private bus in place of the system bus, with logind's stand-in."""
+
+    ADDRESS = "unix:path=/tmp/system-bus"
+
+    def __enter__(self):
+        self.bus = subprocess.Popen(["dbus-daemon", "--session", "--nofork", f"--address={self.ADDRESS}"])
+        env = {"DBUS_SESSION_BUS_ADDRESS": self.ADDRESS, "PATH": "/usr/bin"}
+        wait("the bus", lambda: run("busctl", f"--address={self.ADDRESS}", "status", check=False).returncode == 0)
+        self.logind = subprocess.Popen(["python3", "-I", "/sandbox/fake_logind.py"], env=env)
+        owner = f"busctl --address={self.ADDRESS} call org.freedesktop.DBus /org/freedesktop/DBus org.freedesktop.DBus "
+        owner += "GetNameOwner s org.freedesktop.login1"
+        wait("logind", lambda: run(*owner.split(), check=False).returncode == 0)
+        return self
+
+    def suspend(self):
+        run("busctl", f"--address={self.ADDRESS}", "call", "org.freedesktop.login1", "/org/freedesktop/login1",
+            "org.freedesktop.login1.Manager", "Suspend", "b", "false")
+
+    def __exit__(self, *_):
+        for process in (self.logind, self.bus):
+            process.kill()
+            process.wait()
+
+
+def start_idle(times=None, **more):
+    """`reika-session idle` in the running session, with the compositor's
+    display, and the times of the stages in seconds."""
+    env = {**LOGIN, "WAYLAND_DISPLAY": environment()["WAYLAND_DISPLAY"], "DBUS_SYSTEM_BUS_ADDRESS": FakeLogind.ADDRESS}
+    if times:
+        env["REIKA_SESSION_IDLE_TIMES"] = times
+    process = subprocess.Popen([SESSION, "idle"], env={**env, **more}, stdin=subprocess.DEVNULL)
+    wait("the idle policy", lambda: "idle: serving" in LOG.read_text() or process.poll() is not None)
+    assert process.poll() is None, LOG.read_text()
+    return process
+
+
+def stop_idle(process):
+    process.terminate()
+    assert process.wait(10) == 0, LOG.read_text()
+
+
+def idle_lines():
+    """The idle policy's lines in the log, without the time."""
+    lines = (line.split("] ", 1)[-1] for line in LOG.read_text().splitlines())
+    return [line.removeprefix("idle: ") for line in lines if line.startswith("idle: ")]
+
+
+def effects():
+    return [line for line in idle_lines() if line in EFFECTS]
+
+
+def after(lines, mark):
+    """What came after the last line that starts with `mark`."""
+    places = [i for i, line in enumerate(lines) if line.startswith(mark)]
+    assert places, (mark, lines)
+    return lines[places[-1] + 1:]
+
+
+def logind_events():
+    return [line.split(" ", 1) for line in text("logind-events").splitlines()]
+
+
+def case_idle_order():
+    """Each stage in its order; a lock before sleep, from any cause, that is
+    confirmed before sleep goes on; and the times again after sleep."""
+    if not pathlib.Path("/reika-comp").exists():
+        return "skipped: no reika-comp"
+    if not shutil.which("swaylock"):
+        return "skipped: no swaylock, the compositor's locker"
+    baseline = environment()
+    try:
+        with FakeLogind() as logind:
+            process = start(idle_compositor())
+            # The default times: nothing happens by itself here.
+            idle = start_idle()
+            wait("the delay", lambda: any(e[1] == "inhibit sleep delay" for e in logind_events()))
+            # Sleep from elsewhere (the power menu, the lid): locked first.
+            logind.suspend()
+            wait("awake", lambda: any(e[1] == "woke" for e in logind_events()), 15)
+            events = [e[1] for e in logind_events()]
+            # Taken again after waking.
+            assert events == ["inhibit sleep delay", "suspend", "released", "woke", "inhibit sleep delay"], events
+            lines = idle_lines()
+            order = after(lines, "LockAndWait")
+            assert order[:2] == ["locked", "ReleaseSleep"], lines
+            assert "session locked" in text("comp.log")
+            wait("the times again", lambda: "Restart" in after(idle_lines(), "ReleaseSleep"))
+            assert effects() == ["LockAndWait", "ReleaseSleep", "TakeSleep", "Restart"], effects()
+            stop_idle(idle)
+
+            # The stages, with timed sleep turned on by the user.
+            IDLE_OWN.mkdir(parents=True, exist_ok=True)
+            (IDLE_OWN / "timed-sleep").write_text("on\n")
+            LOG.write_text("")
+            idle = start_idle("1,2,3,4")
+            wait("sleep", lambda: "TakeSleep" in effects(), 20)
+            wait("the times again", lambda: "Restart" in effects())
+            assert effects()[:10] == ["Dim", "ScreensOff", "Lock", "Suspend", "LockAndWait", "ReleaseSleep",
+                                      "TakeSleep", "ScreensOn", "Undim", "Restart"], effects()
+            assert "timed sleep: On" in idle_lines()
+            comp = re.sub(r"\x1b\[[0-9;]*m", "", text("comp.log"))
+            assert 'output power output="HEADLESS-1" on=false' in comp, comp[-2000:]
+            assert any(e[1] == "suspend" for e in logind_events())
+            stop_idle(idle)
+            command("logout", "--now")
+            finish(process, baseline)
+    finally:
+        shutil.rmtree(IDLE_OWN, ignore_errors=True)
+        shutil.rmtree(TMP / "idle-config", ignore_errors=True)
+
+
+def holder(path, interface):
+    process = subprocess.Popen(
+        ["python3", "-I", "/sandbox/inhibitor.py", path, interface],
+        env={**LOGIN, "DBUS_SESSION_BUS_ADDRESS": f"unix:path={RUNTIME}/bus"},
+        stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
+    )
+    cookie = process.stdout.readline().strip()
+    assert cookie.isdigit(), cookie
+    return process, cookie
+
+
+def held(mark):
+    """Inhibited since `mark`, and nothing acted, for longer than the
+    times of the first stages."""
+    wait("inhibited", lambda: any(line.startswith("inhibited") for line in after(idle_lines(), mark)))
+    time.sleep(3)
+    since = after(idle_lines(), "inhibited")
+    assert not [e for e in since if e in {"Dim", "ScreensOff", "Lock"}], since
+
+
+def released(mark):
+    """No longer inhibited after `mark`, and the times start again."""
+    wait("released", lambda: "no longer inhibited" in after(idle_lines(), mark), 15)
+    wait("dimmed again", lambda: "Dim" in after(idle_lines(), "no longer inhibited"), 10)
+
+
+def case_idle_inhibitors():
+    """Each kind of inhibitor holds every stage back, until it is given
+    back or its program ends; and then the times start again."""
+    if not pathlib.Path("/reika-comp").exists():
+        return "skipped: no reika-comp"
+    baseline = environment()
+    IDLE_OWN.mkdir(parents=True, exist_ok=True)
+    (IDLE_OWN / "timed-sleep").write_text("off\n")
+    user_bus = f"--address=unix:path={RUNTIME}/bus"
+    try:
+        with FakeLogind():
+            process = start(idle_compositor())
+            # No locker: the lock stage needs none here.
+            idle = start_idle("1,2,30,60")
+            # A game through SDL or Steam: it crashes.
+            game, _ = holder("/org/freedesktop/ScreenSaver", "org.freedesktop.ScreenSaver")
+            held("serving")
+            game.kill()
+            game.wait()
+            released("inhibited")
+            assert "1 inhibitor(s) ended with their program" in "\n".join(after(idle_lines(), "inhibited"))
+
+            # A video player, on the other path; another program cannot
+            # give it back.
+            player, cookie = holder("/ScreenSaver", "org.freedesktop.ScreenSaver")
+            held("Dim")
+            run("busctl", user_bus, "call", "org.freedesktop.ScreenSaver", "/ScreenSaver",
+                "org.freedesktop.ScreenSaver", "UnInhibit", "u", cookie)
+            time.sleep(0.5)
+            assert "no longer inhibited" not in after(idle_lines(), "inhibited")
+            player.stdin.write("release\n")
+            player.stdin.flush()
+            assert player.stdout.readline().strip() == "released"
+            released("inhibited")
+            assert "an inhibitor was given back" in "\n".join(after(idle_lines(), "inhibited"))
+            player.stdin.close()
+            player.wait()
+
+            # PowerManagement, as browsers use it.
+            browser, _ = holder("/org/freedesktop/PowerManagement/Inhibit", "org.freedesktop.PowerManagement.Inhibit")
+            held("Dim")
+            has = run("busctl", user_bus, "call", "org.freedesktop.PowerManagement",
+                      "/org/freedesktop/PowerManagement/Inhibit", "org.freedesktop.PowerManagement.Inhibit",
+                      "HasInhibit").stdout
+            assert has.strip() == "b true", has
+            browser.stdin.close()
+            browser.wait()
+            released("inhibited")
+
+            # logind's idle inhibitors: the battery applet's switch.
+            (TMP / "logind-idle").write_text("")
+            held("Dim")
+            assert "logind's idle inhibitors: some" in idle_lines()
+            (TMP / "logind-idle").unlink()
+            released("inhibited")
+
+            # Activity from a program starts the times again.
+            run("busctl", user_bus, "call", "org.freedesktop.ScreenSaver", "/ScreenSaver",
+                "org.freedesktop.ScreenSaver", "SimulateUserActivity")
+            wait("the times again", lambda: "Restart" in after(idle_lines(), "Dim"))
+            stop_idle(idle)
+            command("logout", "--now")
+            finish(process, baseline)
+    finally:
+        shutil.rmtree(IDLE_OWN, ignore_errors=True)
+        shutil.rmtree(TMP / "idle-config", ignore_errors=True)
+
+
+def case_idle_s2idle():
+    """On s2idle only, no timed sleep, and a notification once per login.
+    The times follow the power supply. The user's own swayidle settings
+    run swayidle instead."""
+    if not pathlib.Path("/reika-comp").exists():
+        return "skipped: no reika-comp"
+    sys_dir, power = TMP / "sys", TMP / "power"
     shutil.rmtree(power, ignore_errors=True)
-    for name, files in (("AC", {"type": "Mains", "online": "1"}), ("BAT0", {"type": "Battery", "status": "Discharging", "capacity": "80"})):
+    (sys_dir / "power").mkdir(parents=True, exist_ok=True)
+    (sys_dir / "power/mem_sleep").write_text("[s2idle]\n")
+    for name, files in (("AC", {"type": "Mains", "online": "1"}),
+                        ("BAT0", {"type": "Battery", "status": "Discharging", "capacity": "80"})):
         (power / name).mkdir(parents=True)
         for file, value in files.items():
             (power / name / file).write_text(value + "\n")
-    own = pathlib.Path.home() / ".config/reika/idle/swayidle.conf"
+    baseline = environment()
+    notifications = subprocess.Popen(["python3", "-I", "/sandbox/fake_service.py", "notifications"],
+                                     env={**LOGIN, "DBUS_SESSION_BUS_ADDRESS": f"unix:path={RUNTIME}/bus"})
+    more = {"REIKA_SESSION_SYS": str(sys_dir), "REIKA_SESSION_POWER_SUPPLY": str(power)}
     try:
-        with RealUnits():
-            stub("swayidle", 'echo "$3" >> /tmp/idle-paths; cat "$3" >> /tmp/idle-configs; exec sleep infinity')
-            systemctl("daemon-reload")
-            process = start(wallet_login("/none", REIKA_SESSION_POWER_SUPPLY=str(power)))
-            wait("plugged in", lambda: "(Plugged)" in text("idle-configs"), 20)
-            configs = text("idle-configs")
-            for line in ("timeout 600 'wlopm --off \"*\"' resume 'wlopm --on \"*\"'", "timeout 660 'swaylock -f'",
-                         "timeout 900 'systemctl --no-ask-password suspend'", "before-sleep 'swaylock -f'"):
-                assert f"\n{line}\n" in configs, (line, configs)
-            assert "dim" not in configs, "no backlight here"
+        with FakeLogind():
+            process = start(idle_compositor())
+            idle = start_idle("1,2,30,3", **more)
+            wait("told", lambda: "Sleeping when idle is off" in text("notifications"))
+            time.sleep(4)
+            assert "Suspend" not in effects() and "timed sleep: S2idleOnly" in idle_lines(), idle_lines()
+            assert not [e for e in logind_events() if e[1] == "suspend"]
+            # Sleep from elsewhere still locks first.
+            assert "inhibit sleep delay" in [e[1] for e in logind_events()]
+            # The profile.
+            assert "Plugged" in idle_lines()
             (power / "AC/online").write_text("0\n")
-            wait("on battery", lambda: "(Battery)" in text("idle-configs"), 20)
-            assert "\ntimeout 300 'wlopm" in text("idle-configs").split("(Battery)")[1]
-            (power / "BAT0/capacity").write_text("10\n")
-            wait("low", lambda: "(Low)" in text("idle-configs"), 20)
-            assert "\ntimeout 300 'systemctl" in text("idle-configs").split("(Low)")[1]
-            assert [s[0] for s in started()].count("swayidle") == 3, started()
-            assert len(set(text("idle-paths").split())) == 1
-            # The user's own.
-            own.parent.mkdir(parents=True, exist_ok=True)
-            own.write_text("timeout 5 'true'\n")
-            systemctl("restart", "reika-idle.service")
-            wait("the user's own", lambda: text("idle-paths").splitlines()[-1] == str(own), 20)
-            time.sleep(0.5)
-            assert active("reika-idle.service") and not failed_units(), failed_units()
+            wait("on battery", lambda: "the profile changed to Battery" in idle_lines(), 15)
+            assert "Restart" in after(idle_lines(), "the profile changed")
+            stop_idle(idle)
+            idle = start_idle("1,2,30,3", **more)
+            time.sleep(1)
+            stop_idle(idle)
+            assert text("notifications").count("Sleeping when idle is off") == 1, "once per login"
+            # The user's own settings.
+            IDLE_OWN.mkdir(parents=True, exist_ok=True)
+            (IDLE_OWN / "swayidle.conf").write_text("timeout 5 'true'\n")
+            stubs = TMP / "idle-bin"
+            stubs.mkdir(exist_ok=True)
+            (stubs / "swayidle").write_text('#!/bin/sh\necho "$3" > /tmp/idle-paths\n')
+            (stubs / "swayidle").chmod(0o755)
+            env = {**LOGIN, "PATH": f"{stubs}:{LOGIN['PATH']}"}
+            assert subprocess.run([SESSION, "idle"], env=env, timeout=10).returncode == 0
+            assert text("idle-paths").strip() == str(IDLE_OWN / "swayidle.conf")
             command("logout", "--now")
-            assert process.wait(30) == 0 and not failed_units(), failed_units()
-            assert not active("reika-idle.service")
+            finish(process, baseline)
     finally:
-        shutil.rmtree(power, ignore_errors=True)
-        shutil.rmtree(own.parent, ignore_errors=True)
+        notifications.kill()
+        notifications.wait()
+        for path in (sys_dir, power, IDLE_OWN, TMP / "idle-bin", TMP / "idle-config"):
+            shutil.rmtree(path, ignore_errors=True)
 
 
 def reset(keep_environment=False):

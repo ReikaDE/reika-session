@@ -12,3 +12,7 @@ version = 1
 "Meta" = "launcher fuzzel --launch-prefix='reika-session run --'"
 "Meta+Return" = "spawn alacritty"
 "Meta+F" = "fullscreen"
+
+[privileged]
+# The idle policy turns the screens off.
+"/usr/bin/reika-session" = ["outputs"]

@@ -2,18 +2,19 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 
 [Unit]
-Description=Locking and screens when idle (swayidle)
+Description=Dimming, screens, locking, and sleep when idle
 PartOf=graphical-session.target
 Requisite=graphical-session.target
 After=graphical-session.target
-ConditionFileIsExecutable=/usr/bin/swayidle
 StartLimitIntervalSec=60
 StartLimitBurst=4
 
 [Service]
-# The times follow the power supply; ~/.config/reika/idle/swayidle.conf
-# replaces them (see /usr/share/reika/idle/swayidle.example.conf).
-ExecStart=/usr/bin/reika-session idle /usr/bin/swayidle
+# The times follow the power supply. It also serves the inhibitors of
+# org.freedesktop.ScreenSaver and org.freedesktop.PowerManagement. With
+# ~/.config/reika/idle/swayidle.conf, swayidle runs that instead (see
+# /usr/share/reika/idle/swayidle.example.conf).
+ExecStart=/usr/bin/reika-session idle
 Restart=on-failure
 RestartSec=1
 TimeoutStopSec=5

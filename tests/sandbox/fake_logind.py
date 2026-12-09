@@ -1,0 +1,105 @@
+# SPDX-FileCopyrightText: 2026 ReikaDE contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""A stand-in for logind's manager, on the bus in DBUS_SESSION_BUS_ADDRESS
+(a private bus that stands in for the system bus; needs PyGObject).
+
+Inhibit          Gives the write end of a pipe, and keeps the read end: an
+                 inhibitor ends when its holder closes it.
+Suspend          Emits PrepareForSleep(true), waits until every delay is
+                 given back (5 s at most, as logind), then emits
+                 PrepareForSleep(false).
+BlockInhibited   "idle" while /tmp/logind-idle exists.
+
+Each step goes to /tmp/logind-events, after the time (as in the session's
+log): suspend, released or timeout, woke; and inhibit WHAT MODE."""
+
+import fcntl
+import os
+import time
+
+import gi
+
+gi.require_version("Gio", "2.0")
+from gi.repository import Gio, GLib  # noqa: E402
+
+PATH = "/org/freedesktop/login1"
+MANAGER = "org.freedesktop.login1.Manager"
+XML = f"""<node>
+<interface name="{MANAGER}">
+  <method name="Inhibit">
+    <arg type="s" direction="in"/><arg type="s" direction="in"/><arg type="s" direction="in"/>
+    <arg type="s" direction="in"/><arg type="h" direction="out"/>
+  </method>
+  <method name="Suspend"><arg type="b" direction="in"/></method>
+  <signal name="PrepareForSleep"><arg type="b"/></signal>
+  <property name="BlockInhibited" type="s" access="read"/>
+</interface>
+</node>"""
+LIMIT = 5.0
+delays = []
+
+
+def event(text):
+    with open("/tmp/logind-events", "a") as f:
+        f.write(f"{time.time():.3f} {text}\n")
+
+
+def given_back(fd):
+    try:
+        return os.read(fd, 1) == b""
+    except BlockingIOError:
+        return False
+
+
+def sleep(value):
+    bus.emit_signal(None, PATH, MANAGER, "PrepareForSleep", GLib.Variant("(b)", (value,)))
+
+
+def wait_for_delays(since):
+    waiting = [fd for fd in delays if not given_back(fd)]
+    for fd in delays:
+        if fd not in waiting:
+            os.close(fd)
+    delays[:] = waiting
+    if waiting and time.monotonic() - since < LIMIT:
+        return True
+    event("timeout" if waiting else "released")
+    GLib.timeout_add(300, woke)
+    return False
+
+
+def woke():
+    event("woke")
+    sleep(False)
+    return False
+
+
+def call(_connection, _sender, _path, _interface, method, arguments, invocation):
+    if method == "Inhibit":
+        what, _who, _why, mode = arguments.unpack()
+        event(f"inhibit {what} {mode}")
+        read, write = os.pipe()
+        fcntl.fcntl(read, fcntl.F_SETFL, os.O_NONBLOCK)
+        if mode == "delay":
+            delays.append(read)
+        fds = Gio.UnixFDList.new()
+        index = fds.append(write)
+        os.close(write)
+        invocation.return_value_with_unix_fd_list(GLib.Variant("(h)", (index,)), fds)
+    elif method == "Suspend":
+        event("suspend")
+        invocation.return_value(None)
+        sleep(True)
+        since = time.monotonic()
+        GLib.timeout_add(20, wait_for_delays, since)
+
+
+def get(_connection, _sender, _path, _interface, _name):
+    return GLib.Variant("s", "sleep:idle" if os.path.exists("/tmp/logind-idle") else "")
+
+
+info = Gio.DBusNodeInfo.new_for_xml(XML)
+bus = Gio.bus_get_sync(Gio.BusType.SESSION)
+bus.register_object(PATH, info.interfaces[0], call, get, None)
+Gio.bus_own_name_on_connection(bus, "org.freedesktop.login1", Gio.BusNameOwnerFlags.NONE, None, lambda *_: os._exit(1))
+GLib.MainLoop().run()

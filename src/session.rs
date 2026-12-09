@@ -31,7 +31,7 @@ use std::{
 use crate::{
     autostart,
     bus::{self, Bus},
-    control::{self, Control},
+    control::{self, Asked, Control},
     entries,
     environment::{self, Changes, Found},
     files::{self, Files, State, log},
@@ -62,6 +62,8 @@ const KDED: &str = "org.kde.kded6";
 const READY: Duration = Duration::from_secs(15);
 /// How long a compositor that closed its connection may take to end.
 const CLOSING: Duration = Duration::from_millis(500);
+/// How many lock commands may wait for the compositor.
+const LOCKING: usize = 4;
 const TARGET_START: Duration = Duration::from_secs(30);
 /// How long units and programs may take to end, all together.
 const UNITS: Duration = Duration::from_secs(10);
@@ -300,6 +302,9 @@ struct Session {
     notification: u32,
     /// What comes after the session.
     then: Option<Then>,
+    /// `reika-session idle`'s lock commands, and the request they wait for.
+    locking: Vec<control::Command>,
+    lock_id: u32,
     _lock: File,
 }
 
@@ -359,6 +364,8 @@ fn run(files: Files, lock: File) -> Result<(), String> {
         menu: None,
         notification: 0,
         then: None,
+        locking: Vec::new(),
+        lock_id: 0,
         _lock: lock,
     };
     let service = format!("reika-session-cleanup-{}.service", std::process::id());
@@ -639,6 +646,7 @@ impl Session {
                         let names = names.iter().map(text).collect();
                         inputs.push(Input::Open { id, locked, names });
                     }
+                    Some(Some(Event::Locked { id })) => self.locked(id),
                     Some(Some(Event::Environment(_))) => log("a second report from the compositor"),
                     Some(None) => {}
                 }
@@ -653,14 +661,23 @@ impl Session {
                     return self.result();
                 }
             }
+            if self.socket.is_none() {
+                // Nobody answers them now.
+                self.locking.clear();
+            }
             if poll[3].revents != 0
                 && let Some(command) = self.control.command()
             {
-                let (effects, answer) = logout.handle(Instant::now(), command.input.clone());
-                command.answer(answer);
-                if self.apply(&mut logout, effects) {
-                    self.then = logout.then();
-                    return self.result();
+                match command.asked.clone() {
+                    Asked::Lock => self.lock(command),
+                    Asked::Logout(input) => {
+                        let (effects, answer) = logout.handle(Instant::now(), input);
+                        command.answer(answer);
+                        if self.apply(&mut logout, effects) {
+                            self.then = logout.then();
+                            return self.result();
+                        }
+                    }
                 }
             }
             let effects = logout.tick(Instant::now());
@@ -714,6 +731,31 @@ impl Session {
             }
         }
         false
+    }
+
+    /// Asks the compositor to lock; the answer goes to `command` once it is
+    /// locked. Only a few may wait: each holds a connection.
+    fn lock(&mut self, command: control::Command) {
+        if self.socket.is_none() {
+            command.answer("There is no compositor to lock.");
+            return;
+        }
+        self.lock_id = self.lock_id.wrapping_add(1);
+        let id = self.lock_id;
+        if self.locking.len() >= LOCKING {
+            self.locking.remove(0);
+        }
+        self.locking.push(command);
+        self.tell(Request::Lock { id });
+    }
+
+    /// The compositor answers the latest request, and locked is locked:
+    /// every command that waits gets its answer.
+    fn locked(&mut self, id: u32) {
+        log(&format!("locked ({id})"));
+        for command in self.locking.drain(..) {
+            command.answer("locked");
+        }
     }
 
     fn tell(&self, request: Request) {

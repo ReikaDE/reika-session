@@ -81,7 +81,7 @@ the version in them.
 | --- | --- | --- |
 | `reika-shell.service` | `reika-shell`: the panel, the launcher, and the desktop | `~/.config/reika/shell/shell.toml` |
 | `reika-waybar.service` | Waybar, a bar, only where the shell does not run as the session starts (not installed, or masked) | `config.jsonc` and `style.css` in `~/.config/reika/waybar/` |
-| `reika-idle.service` | swayidle, through `reika-session idle`: dims a laptop's screen, turns the screens off (wlopm), locks a minute later (swaylock), and suspends. Plugged in or without a battery: after 5, 10, 11, and 15 minutes; on battery: 2, 5, 6, and 10; at 10 % or less: 1, 2, 3, and 5 | `~/.config/reika/idle/swayidle.conf`, for every power supply (see `/usr/share/reika/idle/swayidle.example.conf`) |
+| `reika-idle.service` | `reika-session idle`: dims a laptop's screen, turns the screens off, locks a minute later (with the compositor's locker), and sleeps. Plugged in or without a battery: after 5, 10, 11, and 15 minutes; on battery: 2, 5, 6, and 10; at 10 % or less: 1, 2, 3, and 5. **No timed sleep on a computer with only `s2idle`** and no low-power idle (a notification says so once per login). It serves `org.freedesktop.ScreenSaver` and `org.freedesktop.PowerManagement.Inhibit`, so games and video players keep the screens on, and honors logind's idle inhibitors. It locks before every sleep | `~/.config/reika/idle/timed-sleep` (`on` or `off`); `~/.config/reika/idle/swayidle.conf` runs swayidle instead, for every power supply (see `/usr/share/reika/idle/swayidle.example.conf`) |
 | `reika-polkit-agent.service` | polkit-gnome | |
 | `mako.service` | mako, notifications (mako's own unit, kept out of Plasma) | `~/.config/mako/config` |
 

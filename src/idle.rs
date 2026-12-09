@@ -1,32 +1,42 @@
 // SPDX-FileCopyrightText: 2026 ReikaDE contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! `reika-session idle SWAYIDLE`, for `reika-idle.service`: runs swayidle
-//! with the times of the power profile (`power`), and again with others
-//! when the profile changes. The user's own
-//! `~/.config/reika/idle/swayidle.conf` is used as it is, without profiles.
+//! `reika-session idle`, for `reika-idle.service`: the idle policy. It
+//! acts on the compositor's idle notifications (`policy`), with the times
+//! of the power profile (`power`), and serves the inhibitors that programs
+//! ask for on the session bus (`inhibit`). With the user's own
+//! `~/.config/reika/idle/swayidle.conf`, it runs swayidle with that
+//! instead, and none of this.
 //!
-//! `reika-session dim [--undo]`, which swayidle runs: dims the backlight,
-//! or puts back what it was, unless the user changed it meanwhile.
+//! `reika-session dim [--undo]`: dims the backlight, or puts back what it
+//! was, unless the user changed it meanwhile. For the user's own swayidle.
 
 use std::{
-    fs, io,
-    path::PathBuf,
-    process::{Child, Command},
+    fs,
+    path::{Path, PathBuf},
+    process::Command,
     time::{Duration, Instant},
 };
 
 use crate::{
-    entries,
+    bus::Bus,
+    control,
     files::{Files, log},
-    power::{self, Profile},
-    sys::{self, Process, Signals},
+    inhibit::Service,
+    logind::{Logind, Sleep},
+    policy::{Effect, Policy},
+    power::{self, Profile, TimedSleep},
+    sys::{self, Signals},
+    wayland::Wayland,
 };
 
-/// How often the profile is looked at.
+/// How often the profile, and logind's idle inhibitors, are looked at.
 const LOOK: Duration = Duration::from_secs(10);
-/// How long swayidle may take to end.
-const END: Duration = Duration::from_secs(3);
+/// How long a lock before sleep may take: logind waits 5 s at most.
+const LOCK_BEFORE_SLEEP: Duration = Duration::from_secs(4);
+const LOCK: Duration = Duration::from_secs(15);
+/// The notification about sleep on `s2idle`, once per login.
+const TOLD: &str = "reika-idle-sleep-told";
 
 fn own_config() -> Option<PathBuf> {
     let home = || Some(PathBuf::from(std::env::var_os("HOME")?).join(".config"));
@@ -36,28 +46,18 @@ fn own_config() -> Option<PathBuf> {
     fs::File::open(&file).is_ok().then_some(file)
 }
 
-fn start(swayidle: &str, config: &std::path::Path) -> io::Result<Child> {
-    Command::new(swayidle).arg("-w").arg("-C").arg(config).spawn()
-}
-
-/// Its status, the way that shells give it.
-fn status(child: &mut Child) -> i32 {
-    match child.wait() {
-        Ok(status) => status.code().unwrap_or(1),
-        Err(_) => 1,
-    }
-}
-
-pub fn run(swayidle: &str) -> i32 {
+pub fn run(swayidle: Option<&str>) -> i32 {
+    crate::files::open_log(false);
     if let Some(own) = own_config() {
-        log("idle: the user's own settings");
+        log("idle: the user's own settings, with swayidle");
+        let swayidle = swayidle.unwrap_or("swayidle");
         let error =
             std::os::unix::process::CommandExt::exec(Command::new(swayidle).arg("-w").arg("-C").arg(own));
         log(&format!("idle: {swayidle}: {error}"));
         return 1;
     }
-    match supervise(swayidle) {
-        Ok(code) => code,
+    match Idle::start().and_then(|mut idle| idle.run()) {
+        Ok(()) => 0,
         Err(e) => {
             log(&format!("idle: {e}"));
             1
@@ -65,57 +65,261 @@ pub fn run(swayidle: &str) -> i32 {
     }
 }
 
-fn supervise(swayidle: &str) -> Result<i32, String> {
-    let mut signals = Signals::catch().map_err(|e| format!("signals: {e}"))?;
-    let files = Files::new()?;
-    let config = files.dir().join("reika-idle.conf");
-    let this = entries::this("idle")?;
-    let dim = power::backlight().is_some();
-    loop {
-        let profile = power::profile();
-        log(&format!("idle: {profile:?}"));
-        let text = power::swayidle_config(profile, dim, &this);
-        let new = config.with_extension("new");
-        fs::write(&new, text)
-            .and_then(|()| fs::rename(&new, &config))
-            .map_err(|e| format!("writing swayidle's settings: {e}"))?;
-        let mut child = start(swayidle, &config).map_err(|e| format!("{swayidle}: {e}"))?;
-        let handle = Process::of(child.id()).and_then(|p| p.open());
-        let Some(handle) = handle else {
-            // It ended already.
-            undim();
-            return Ok(status(&mut child));
+struct Idle {
+    signals: Signals,
+    files: Files,
+    wayland: Wayland,
+    service: Service,
+    /// Without it, nothing is locked before sleep, and logind's idle
+    /// inhibitors do not count.
+    logind: Option<Logind>,
+    logind_blocks: bool,
+    policy: Policy,
+    profile: Profile,
+}
+
+impl Idle {
+    fn start() -> Result<Idle, String> {
+        let signals = Signals::catch().map_err(|e| format!("signals: {e}"))?;
+        let files = Files::new()?;
+        let wayland = Wayland::connect()?;
+        let service = Service::start(files.dir())?;
+        let logind = match Logind::connect() {
+            Ok(logind) => Some(logind),
+            Err(e) => {
+                log(&format!("idle: no lock before sleep: {e}"));
+                None
+            }
         };
+        let sleep = power::timed_sleep();
+        log(&format!("idle: timed sleep: {sleep:?}"));
+        let mut idle = Idle {
+            signals,
+            files,
+            wayland,
+            service,
+            logind,
+            logind_blocks: false,
+            policy: Policy::new(sleep == TimedSleep::On),
+            profile: power::profile(),
+        };
+        if sleep == TimedSleep::S2idleOnly {
+            idle.tell_about_sleep();
+        }
+        if let Some(logind) = &mut idle.logind
+            && let Err(e) = logind.take_delay()
+        {
+            log(&format!("idle: no lock before sleep: {e}"));
+        }
+        idle.look_at_logind();
+        idle.watch();
+        Ok(idle)
+    }
+
+    fn watch(&mut self) {
+        log(&format!("idle: {:?}", self.profile));
+        self.wayland.watch(&power::stages(self.profile));
+    }
+
+    fn run(&mut self) -> Result<(), String> {
         let mut next = Instant::now() + LOOK;
-        let changed: Profile = loop {
-            let left = next.saturating_duration_since(Instant::now());
+        loop {
+            self.wayland.flush()?;
+            let guard = self.wayland.prepare()?;
+            let logind = self.logind.as_ref().map_or(-1, Logind::fd);
             let mut poll = [
-                sys::poll_fd(signals.fd(), libc::POLLIN),
-                sys::poll_fd(handle.fd(), libc::POLLIN),
+                sys::poll_fd(self.signals.fd(), libc::POLLIN),
+                sys::poll_fd(Wayland::fd(&guard), libc::POLLIN),
+                sys::poll_fd(self.service.fd(), libc::POLLIN),
+                sys::poll_fd(logind, libc::POLLIN),
             ];
+            let left = next.saturating_duration_since(Instant::now());
             sys::wait(&mut poll, Some(left)).map_err(|e| e.to_string())?;
-            if signals.arrived() {
-                handle.end(END);
-                let _ = child.wait();
-                undim();
-                return Ok(0);
+            if self.signals.arrived() {
+                let undo = self.policy_undo();
+                self.apply(undo);
+                return Ok(());
             }
             if poll[1].revents != 0 {
-                undim();
-                return Ok(status(&mut child));
+                Wayland::read(guard)?;
+            } else {
+                drop(guard);
             }
+
+            let mut effects = Vec::new();
+            let idle = self.wayland.dispatch_pending()?;
+            if idle.iter().any(|(_, idle)| *idle) {
+                // An idle lock may be newer than the last look.
+                self.look_at_logind();
+            }
+            effects.extend(self.inhibited());
+            for (stage, now_idle) in idle {
+                let more = if now_idle {
+                    self.policy.idled(stage)
+                } else {
+                    self.policy.resumed(stage)
+                };
+                effects.extend(more);
+            }
+
+            let changes = self.service.handle()?;
+            if changes.activity {
+                effects.extend(self.policy.restart());
+            }
+            if changes.lock {
+                effects.push(Effect::Lock);
+            }
+            effects.extend(self.inhibited());
+
+            let sleep = match &mut self.logind {
+                Some(logind) => logind.handle().unwrap_or_else(|e| {
+                    log(&format!("idle: {e}"));
+                    self.logind = None;
+                    Vec::new()
+                }),
+                None => Vec::new(),
+            };
+            for sleep in sleep {
+                let more = match sleep {
+                    Sleep::Before => self.policy.before_sleep(),
+                    Sleep::After => self.policy.after_sleep(),
+                };
+                // Each in its order: the lock before sleep goes on.
+                self.apply(std::mem::take(&mut effects));
+                self.apply(more);
+            }
+
             if Instant::now() >= next {
                 next = Instant::now() + LOOK;
-                let now = power::profile();
-                if now != profile {
-                    break now;
+                self.look_at_logind();
+                effects.extend(self.inhibited());
+                let profile = power::profile();
+                if profile != self.profile {
+                    self.profile = profile;
+                    log(&format!("idle: the profile changed to {profile:?}"));
+                    effects.extend(self.policy.restart());
                 }
             }
-        };
-        log(&format!("idle: the profile changed to {changed:?}"));
-        handle.end(END);
-        let _ = child.wait();
-        undim();
+            self.apply(effects);
+        }
+    }
+
+    fn look_at_logind(&mut self) {
+        let Some(logind) = &self.logind else { return };
+        match logind.idle_blocked() {
+            Ok(blocks) => {
+                if blocks != self.logind_blocks {
+                    log(&format!(
+                        "idle: logind's idle inhibitors: {}",
+                        if blocks { "some" } else { "none" }
+                    ));
+                }
+                self.logind_blocks = blocks;
+            }
+            Err(e) => log(&format!("idle: {e}")),
+        }
+    }
+
+    fn inhibited(&mut self) -> Vec<Effect> {
+        let programs = self.service.inhibitors.count() > 0;
+        let now = programs || self.logind_blocks;
+        if now != self.policy.inhibited() {
+            let by = if programs {
+                self.service.inhibitors.programs()
+            } else {
+                "logind".into()
+            };
+            log(&if now {
+                format!("idle: inhibited ({by})")
+            } else {
+                "idle: no longer inhibited".into()
+            });
+        }
+        self.policy.set_inhibited(now)
+    }
+
+    fn policy_undo(&mut self) -> Vec<Effect> {
+        let mut effects = self.policy.restart();
+        effects.retain(|e| *e != Effect::Restart);
+        effects
+    }
+
+    fn apply(&mut self, effects: Vec<Effect>) {
+        for effect in effects {
+            log(&format!("idle: {effect:?}"));
+            match effect {
+                Effect::Dim => {
+                    if let Err(e) = dim() {
+                        log(&format!("idle: {e}"));
+                    }
+                }
+                Effect::Undim => undim(),
+                Effect::ScreensOff => self.wayland.screens(false),
+                Effect::ScreensOn => self.wayland.screens(true),
+                Effect::Lock => {
+                    let socket = self.files.socket();
+                    // Not waited for: the inhibitors are answered meanwhile.
+                    std::thread::spawn(move || lock(&socket, LOCK));
+                }
+                Effect::LockAndWait => lock(&self.files.socket(), LOCK_BEFORE_SLEEP),
+                Effect::Suspend => {
+                    if let Some(logind) = &self.logind
+                        && let Err(e) = logind.suspend()
+                    {
+                        log(&format!("idle: no sleep: {e}"));
+                    }
+                }
+                Effect::ReleaseSleep => {
+                    if let Some(logind) = &mut self.logind {
+                        logind.release_delay();
+                    }
+                }
+                Effect::TakeSleep => {
+                    if let Some(logind) = &mut self.logind
+                        && let Err(e) = logind.take_delay()
+                    {
+                        log(&format!("idle: no lock before the next sleep: {e}"));
+                    }
+                }
+                Effect::Restart => self.watch(),
+            }
+        }
+        if let Err(e) = self.wayland.flush() {
+            log(&format!("idle: {e}"));
+        }
+    }
+
+    /// Once per login: why the computer does not sleep by itself.
+    fn tell_about_sleep(&self) {
+        let told = self.files.dir().join(TOLD);
+        if told.exists() {
+            return;
+        }
+        let file = power::timed_sleep_file().map_or("~/.config/reika/idle/timed-sleep".into(), |f| {
+            f.display().to_string()
+        });
+        let text = format!(
+            "This computer only has s2idle sleep, without low-power idle, \
+             so sleeping may save little power and has broken programs before. \
+             Screens still turn off and lock. To sleep when idle anyway, put \"on\" in {file}."
+        );
+        let sent =
+            Bus::connect(self.files.dir()).and_then(|bus| bus.inform("Sleeping when idle is off", &text));
+        match sent {
+            Ok(()) => {
+                let _ = fs::write(&told, "");
+            }
+            Err(e) => log(&format!("idle: {e}")),
+        }
+    }
+}
+
+/// Asks the session to lock, and waits for the answer.
+fn lock(socket: &Path, time: Duration) {
+    match control::send_within(socket, "lock", time) {
+        Ok(answer) if answer == "locked" => log("idle: locked"),
+        Ok(answer) => log(&format!("idle: not locked: {answer}")),
+        Err(e) => log(&format!("idle: not locked: {e}")),
     }
 }
 

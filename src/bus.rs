@@ -456,6 +456,22 @@ impl Bus {
         Ok(id)
     }
 
+    /// Shows a notification that is not urgent.
+    pub fn inform(&self, title: &str, text: &str) -> Result<(), String> {
+        let time = Duration::from_secs(1);
+        let proxy = self
+            .0
+            .with_proxy(NOTIFICATIONS, "/org/freedesktop/Notifications", time);
+        let hints: HashMap<&str, Variant<Box<dyn RefArg>>> = HashMap::from([property("urgency", 1u8)]);
+        let actions: Vec<&str> = Vec::new();
+        let arguments = ("Reika", 0u32, "", title, text, actions, hints, -1i32);
+        let error = |e: dbus::Error| format!("no notification: {}", e.name().unwrap_or("?"));
+        proxy
+            .method_call::<(u32,), _, _, _>(NOTIFICATIONS, "Notify", arguments)
+            .map(|_| ())
+            .map_err(error)
+    }
+
     pub fn close_notification(&self, id: u32) {
         let time = Duration::from_secs(1);
         let proxy = self
