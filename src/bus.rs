@@ -494,11 +494,18 @@ pub fn logind(verb: &str) -> Result<(), String> {
     output_and_errors("systemctl", &["--no-ask-password", verb], CALL, true).map(drop)
 }
 
-/// Whether the user prefers dark programs. Not if that cannot be found out
-/// quickly, such as without GTK's settings.
-pub fn prefers_dark() -> bool {
+/// Whether the user prefers dark programs, read through the dconf profile
+/// that programs will get. Not if that cannot be found out quickly, such as
+/// without GTK's settings.
+pub fn prefers_dark(profile: Option<&str>) -> bool {
     let arguments = ["get", "org.gnome.desktop.interface", "color-scheme"];
-    output("gsettings", &arguments, Duration::from_secs(1)).is_ok_and(|v| v.trim() == "'prefer-dark'")
+    let mut command = Command::new("gsettings");
+    command.args(arguments);
+    match profile {
+        Some(profile) => command.env("DCONF_PROFILE", profile),
+        None => command.env_remove("DCONF_PROFILE"),
+    };
+    command_output(command, Duration::from_secs(1)).is_ok_and(|v| v.trim() == "'prefer-dark'")
 }
 
 /// What a program prints, which must be less than a pipe holds.
@@ -514,9 +521,20 @@ fn output_and_errors(
     time: Duration,
     errors: bool,
 ) -> Result<String, String> {
+    let mut command = Command::new(program);
+    command.args(arguments);
+    command_output_and_errors(command, time, errors)
+}
+
+/// What a prepared command prints, as `output` does.
+fn command_output(command: Command, time: Duration) -> Result<String, String> {
+    command_output_and_errors(command, time, false)
+}
+
+fn command_output_and_errors(mut command: Command, time: Duration, errors: bool) -> Result<String, String> {
+    let program = command.get_program().to_string_lossy().into_owned();
     let stderr = if errors { Stdio::piped() } else { Stdio::null() };
-    let mut child = Command::new(program)
-        .args(arguments)
+    let mut child = command
         .env("LC_ALL", "C")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())

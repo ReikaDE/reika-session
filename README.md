@@ -50,6 +50,12 @@ KWallet's place, also in Plasma.
   another desktop has started, so are its units, portals, and variables.
 - Only values that systemd accepts are passed on: UTF-8, without control
   characters other than tabs and line breaks. The log names the others.
+- **GSettings changed in Reika stay in Reika.** Programs get
+  `DCONF_PROFILE=/usr/share/reika/dconf/profile`: changes go to
+  `~/.config/dconf/reika`, and what is not changed there is read from the
+  user's own `~/.config/dconf/user`, which other desktops use. The shell
+  writes the theme there (`color-scheme`, and `gtk-theme` while it is
+  Adwaita). A `DCONF_PROFILE` of the user's own wins.
 - It expects `dbus-broker`, which uses systemd's environment. `dbus-daemon`
   has one of its own, which is not changed.
 

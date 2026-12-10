@@ -1,0 +1,10 @@
+# SPDX-FileCopyrightText: 2026 ReikaDE contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# GSettings in Reika's session (DCONF_PROFILE): what is changed in Reika,
+# such as the theme that the shell exports, goes to ~/.config/dconf/reika,
+# so other desktops of the same user never see it. What is not changed
+# there is read from the user's own database, ~/.config/dconf/user.
+
+user-db:reika
+user-db:user

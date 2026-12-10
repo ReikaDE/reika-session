@@ -24,6 +24,8 @@ pub const DESKTOP: &str = "Reika";
 pub const CONFIG_DIR: &str = "/usr/share/reika/xdg";
 /// The same, for users who prefer dark.
 pub const DARK_DIR: &str = "/usr/share/reika/xdg-dark";
+/// GSettings' databases in Reika: its own first, then the user's.
+pub const DCONF_PROFILE: &str = "/usr/share/reika/dconf/profile";
 
 /// Belongs to one login, service, or terminal.
 const OF_ONE_LOGIN: &[&str] = &[
@@ -107,6 +109,16 @@ pub struct Found {
     pub dark: bool,
     /// The folder of changed menu entries, if there are any.
     pub data_dir: Option<String>,
+    /// Whether Reika's dconf profile is installed.
+    pub dconf: bool,
+}
+
+/// The dconf profile programs get: the user's own, else Reika's when it is
+/// installed; None for dconf's default (the user's database alone).
+pub fn dconf_profile(login: &Values, manager: &Values, installed: bool) -> Option<String> {
+    own("DCONF_PROFILE", login, manager)
+        .cloned()
+        .or_else(|| installed.then(|| DCONF_PROFILE.into()))
 }
 
 /// The user's `XDG_DATA_DIRS`.
@@ -143,6 +155,9 @@ fn own_settings(login: &Values, manager: &Values, found: &Found) -> Values {
             theme.unwrap_or_else(|| "xdgdesktopportal".into()),
         ),
     ]);
+    if let Some(profile) = dconf_profile(login, manager, found.dconf) {
+        settings.insert("DCONF_PROFILE".into(), profile);
+    }
     if let Some(ours) = &found.data_dir {
         let dirs = data_dirs(login, manager).unwrap_or("/usr/local/share:/usr/share");
         let others = dirs.split(':').filter(|d| !d.is_empty() && d != ours);
@@ -274,6 +289,33 @@ mod tests {
     }
 
     #[test]
+    fn gsettings_go_to_reikas_own_database_and_come_back() {
+        let found = Found {
+            dconf: true,
+            ..Found::default()
+        };
+        let manager = values(&[("PATH", "/manager")]);
+        let changes = for_manager(&Values::new(), &manager, &found, &report());
+        assert_eq!(changes["DCONF_PROFILE"].as_deref(), Some(DCONF_PROFILE));
+        // At the end it goes, as the session's other values do.
+        let mut after = manager.clone();
+        apply(&changes, &mut after);
+        let undo = back(&changes, &before(&changes, &manager), &after);
+        apply(&undo, &mut after);
+        assert_eq!(after, manager);
+        // Not installed: dconf's default, never a profile that is missing.
+        let changes = for_manager(&Values::new(), &manager, &Found::default(), &report());
+        assert!(!changes.contains_key("DCONF_PROFILE"));
+        // The user's own profile wins.
+        let own = values(&[("DCONF_PROFILE", "mine")]);
+        assert_eq!(dconf_profile(&own, &manager, true).as_deref(), Some("mine"));
+        assert_eq!(
+            for_manager(&own, &manager, &found, &report())["DCONF_PROFILE"].as_deref(),
+            Some("mine")
+        );
+    }
+
+    #[test]
     fn what_systemd_would_refuse_is_left_out() {
         let list = [
             (b"GOOD".to_vec(), b"a\nb\tc".to_vec()),
@@ -346,7 +388,10 @@ mod tests {
         for old in ["/a", both.as_str(), "/home/u/.config/kdedefaults:/a"] {
             let manager = values(&[("XDG_CONFIG_DIRS", old)]);
             for (dark, dirs) in [(true, both.clone()), (false, format!("{CONFIG_DIR}:/a"))] {
-                let found = Found { dark, data_dir: None };
+                let found = Found {
+                    dark,
+                    ..Found::default()
+                };
                 let mut services = manager.clone();
                 apply(
                     &for_manager(&Values::new(), &manager, &found, &report()),
@@ -364,6 +409,7 @@ mod tests {
         let found = Found {
             dark: false,
             data_dir: Some("/run/r".into()),
+            dconf: false,
         };
         for (old, new) in [
             ("", "/run/r:/usr/local/share:/usr/share"),

@@ -38,6 +38,7 @@ install-data:
     install -Dm644 -t "{{destdir}}{{prefix}}/share/reika/xdg-dark/gtk-3.0" data/xdg-dark/gtk-3.0/*
     install -Dm644 -t "{{destdir}}{{prefix}}/share/reika/keyring" data/keyring/*
     install -Dm644 -t "{{destdir}}{{prefix}}/share/reika/xdg" data/xdg/*
+    install -Dm644 data/dconf/profile "{{destdir}}{{prefix}}/share/reika/dconf/profile"
     install -Dm644 -t "{{destdir}}{{prefix}}/share/reika/comp" data/comp/*
     install -Dm644 -t "{{destdir}}{{prefix}}/share/reika/idle" data/idle/*
     install -Dm644 -t "{{destdir}}{{prefix}}/share/reika/waybar" data/waybar/*

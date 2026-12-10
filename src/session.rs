@@ -262,9 +262,12 @@ pub fn dry_run() -> Result<(), String> {
     println!("Portals to stop: {}", bus.active_units(&PORTALS)?.join(" "));
     println!("Variables to change, and those that the compositor reports:");
     // The menu entries are not made, and their folder not set.
+    let dconf = std::path::Path::new(environment::DCONF_PROFILE).exists();
+    let profile = environment::dconf_profile(&login, &manager, dconf);
     let found = Found {
-        dark: bus::prefers_dark(),
+        dark: bus::prefers_dark(profile.as_deref()),
         data_dir: None,
+        dconf,
     };
     for (name, value) in environment::for_manager(&login, &manager, &found, &Changes::new()) {
         println!("  {} {name}", if value.is_some() { "set" } else { "unset" });
@@ -477,7 +480,9 @@ impl Session {
         let names: Vec<OsString> = std::env::vars_os().map(|(name, _)| name).collect();
         let names = names.iter().map(OsString::as_os_str);
         let before = bus.environment()?;
-        self.found.dark = bus::prefers_dark();
+        self.found.dconf = std::path::Path::new(environment::DCONF_PROFILE).exists();
+        let profile = environment::dconf_profile(&login, &before, self.found.dconf);
+        self.found.dark = bus::prefers_dark(profile.as_deref());
         let entries = entries::make(&self.files, environment::data_dirs(&login, &before));
         self.found.data_dir = entries.unwrap_or_else(|e| {
             log(&e);
