@@ -37,6 +37,9 @@ const LOCK_BEFORE_SLEEP: Duration = Duration::from_secs(4);
 const LOCK: Duration = Duration::from_secs(15);
 /// The notification about sleep on `s2idle`, once per login.
 const TOLD: &str = "reika-idle-sleep-told";
+/// How many times it is tried, one each [`LOOK`]: the shell, which shows
+/// notifications, may start after this.
+const TELL_TRIES: u32 = 30;
 
 fn own_config() -> Option<PathBuf> {
     let home = || Some(PathBuf::from(std::env::var_os("HOME")?).join(".config"));
@@ -76,6 +79,8 @@ struct Idle {
     logind_blocks: bool,
     policy: Policy,
     profile: Profile,
+    /// Tries left to send the notification about sleep on `s2idle`.
+    untold: u32,
 }
 
 impl Idle {
@@ -102,10 +107,13 @@ impl Idle {
             logind_blocks: false,
             policy: Policy::new(sleep == TimedSleep::On),
             profile: power::profile(),
+            untold: if sleep == TimedSleep::S2idleOnly {
+                TELL_TRIES
+            } else {
+                0
+            },
         };
-        if sleep == TimedSleep::S2idleOnly {
-            idle.tell_about_sleep();
-        }
+        idle.tell_about_sleep();
         if let Some(logind) = &mut idle.logind
             && let Err(e) = logind.take_delay()
         {
@@ -195,6 +203,7 @@ impl Idle {
 
             if Instant::now() >= next {
                 next = Instant::now() + LOOK;
+                self.tell_about_sleep();
                 self.look_at_logind();
                 effects.extend(self.inhibited());
                 let profile = power::profile();
@@ -294,9 +303,13 @@ impl Idle {
     }
 
     /// Once per login: why the computer does not sleep by itself.
-    fn tell_about_sleep(&self) {
+    fn tell_about_sleep(&mut self) {
+        if self.untold == 0 {
+            return;
+        }
         let told = self.files.dir().join(TOLD);
         if told.exists() {
+            self.untold = 0;
             return;
         }
         let file = power::timed_sleep_file().map_or("~/.config/reika/idle/timed-sleep".into(), |f| {
@@ -312,8 +325,18 @@ impl Idle {
         match sent {
             Ok(()) => {
                 let _ = fs::write(&told, "");
+                self.untold = 0;
+                log("idle: told that sleeping when idle is off");
             }
-            Err(e) => log(&format!("idle: {e}")),
+            Err(e) => {
+                let first = self.untold == TELL_TRIES;
+                self.untold -= 1;
+                if first {
+                    log(&format!("idle: {e}; trying again for a while"));
+                } else if self.untold == 0 {
+                    log(&format!("idle: {e}; not told that sleeping when idle is off"));
+                }
+            }
         }
     }
 }

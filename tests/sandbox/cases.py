@@ -1976,7 +1976,8 @@ def case_idle_inhibitors():
 
 
 def case_idle_s2idle():
-    """On s2idle only, no timed sleep, and a notification once per login.
+    """On s2idle only, no timed sleep, and a notification once per login,
+    also when the notifications come later (the shell starts after it).
     The times follow the power supply. The user's own swayidle settings
     run swayidle instead."""
     if not pathlib.Path("/reika-comp").exists():
@@ -1991,14 +1992,19 @@ def case_idle_s2idle():
         for file, value in files.items():
             (power / name / file).write_text(value + "\n")
     baseline = environment()
-    notifications = subprocess.Popen(["python3", "-I", "/sandbox/fake_service.py", "notifications"],
-                                     env={**LOGIN, "DBUS_SESSION_BUS_ADDRESS": f"unix:path={RUNTIME}/bus"})
+    notifications = None
     more = {"REIKA_SESSION_SYS": str(sys_dir), "REIKA_SESSION_POWER_SUPPLY": str(power)}
+    # As at a login, where mako does not start beside the shell: nothing
+    # shows notifications until the stand-in does.
+    systemctl("mask", "--runtime", "mako.service")
     try:
         with FakeLogind():
             process = start(idle_compositor())
             idle = start_idle("1,2,30,3", **more)
-            wait("told", lambda: "Sleeping when idle is off" in text("notifications"))
+            wait("no notifications yet", lambda: any("trying again for a while" in l for l in idle_lines()), 30)
+            notifications = subprocess.Popen(["python3", "-I", "/sandbox/fake_service.py", "notifications"],
+                                             env={**LOGIN, "DBUS_SESSION_BUS_ADDRESS": f"unix:path={RUNTIME}/bus"})
+            wait("told", lambda: "Sleeping when idle is off" in text("notifications"), 25)
             time.sleep(4)
             assert "Suspend" not in effects() and "timed sleep: S2idleOnly" in idle_lines(), idle_lines()
             assert not [e for e in logind_events() if e[1] == "suspend"]
@@ -2027,8 +2033,10 @@ def case_idle_s2idle():
             command("logout", "--now")
             finish(process, baseline)
     finally:
-        notifications.kill()
-        notifications.wait()
+        systemctl("unmask", "--runtime", "mako.service", check=False)
+        if notifications:
+            notifications.kill()
+            notifications.wait()
         for path in (sys_dir, power, IDLE_OWN, TMP / "idle-bin", TMP / "idle-config"):
             shutil.rmtree(path, ignore_errors=True)
 
