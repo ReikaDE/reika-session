@@ -7,7 +7,7 @@
 [Unit]
 Description=Warning about KWallet
 PartOf=graphical-session.target
-After=graphical-session.target mako.service
+After=graphical-session.target reika-shell.service mako.service
 ConditionPathExists=%t/reika-wallet-warning
 
 [Service]

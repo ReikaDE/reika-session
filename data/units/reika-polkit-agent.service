@@ -2,15 +2,20 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 
 [Unit]
-Description=Password prompts of polkit (polkit-gnome)
+Description=Password prompts of polkit (polkit-gnome), where Reika's shell does not run
 PartOf=graphical-session.target
 Requisite=graphical-session.target
 After=graphical-session.target
+# After the shell's start, so the check below sees whether it runs.
+After=reika-shell.service
 ConditionFileIsExecutable=/usr/lib/polkit-gnome/polkit-gnome-authentication-agent-1
 StartLimitIntervalSec=60
 StartLimitBurst=4
 
 [Service]
+# Only when the shell, which is polkit's agent, does not run (polkit takes
+# one agent for each session). Checked when it starts, as for Waybar.
+ExecCondition=/bin/sh -c 'case "$$(systemctl --user show -P ActiveState reika-shell.service)" in inactive|failed) exit 0 ;; *) exit 1 ;; esac'
 ExecStart=/usr/lib/polkit-gnome/polkit-gnome-authentication-agent-1
 Restart=on-failure
 RestartSec=1

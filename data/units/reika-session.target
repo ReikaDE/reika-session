@@ -12,8 +12,10 @@
 # waits for graphical-session.target, which waits for this.
 #
 # Every service does nothing if its program is not installed. To turn one
-# off: systemctl --user mask reika-idle.service (for example). Waybar runs
-# only where the shell does not: mask reika-shell.service to have Waybar.
+# off: systemctl --user mask reika-idle.service (for example). The shell
+# has the bar, notifications, and polkit's prompts; Waybar, mako, and
+# polkit-gnome run only where it does not: mask reika-shell.service to have
+# them. mako is not started here: D-Bus starts it for a notification.
 
 [Unit]
 Description=Reika session
@@ -26,4 +28,3 @@ After=graphical-session-pre.target
 Wants=reika-wallet.service reika-wallet-warning.service
 Wants=xdg-desktop-autostart.target
 Wants=reika-shell.service reika-waybar.service reika-idle.service reika-polkit-agent.service
-Wants=mako.service

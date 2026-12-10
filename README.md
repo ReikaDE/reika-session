@@ -80,20 +80,20 @@ the version in them.
 2. `graphical-session.target`
 3. **XDG autostart,** which also starts fcitx5, and these programs. Each is
    left out if it is not installed. After a crash, the first four are
-   started again, up to three times in a minute. mako comes back with the
-   next notification.
+   started again, up to three times in a minute.
 
 | Unit | Program | Your own settings |
 | --- | --- | --- |
-| `reika-shell.service` | `reika-shell`: the panel, the launcher, and the desktop | `~/.config/reika/shell/shell.toml` |
+| `reika-shell.service` | `reika-shell`: the panel, the launcher, the desktop, notifications, the power prompt, polkit's password prompts, and the theme for other toolkits | `~/.config/reika/shell/shell.toml` |
 | `reika-waybar.service` | Waybar, a bar, only where the shell does not run as the session starts (not installed, or masked) | `config.jsonc` and `style.css` in `~/.config/reika/waybar/` |
 | `reika-idle.service` | `reika-session idle`: dims a laptop's screen, turns the screens off, locks a minute later (with the compositor's locker), and sleeps. Plugged in or without a battery: after 5, 10, 11, and 15 minutes; on battery: 2, 5, 6, and 10; at 10 % or less: 1, 2, 3, and 5. **No timed sleep on a computer with only `s2idle`** and no low-power idle (a notification says so once per login). It serves `org.freedesktop.ScreenSaver` and `org.freedesktop.PowerManagement.Inhibit`, so games and video players keep the screens on, and honors logind's idle inhibitors. It locks before every sleep | `~/.config/reika/idle/timed-sleep` (`on` or `off`); `~/.config/reika/idle/swayidle.conf` runs swayidle instead, for every power supply (see `/usr/share/reika/idle/swayidle.example.conf`) |
-| `reika-polkit-agent.service` | polkit-gnome | |
-| `mako.service` | mako, notifications (mako's own unit, kept out of Plasma) | `~/.config/mako/config` |
+| `reika-polkit-agent.service` | polkit-gnome, only where the shell does not run as the session starts | |
+| `mako.service` | mako, notifications, only where the shell does not run (mako's own unit, which D-Bus starts for a notification; kept out of Plasma) | `~/.config/mako/config` |
 
 To turn one off: `systemctl --user mask reika-idle.service`, for example.
-To have Waybar instead of the shell: `systemctl --user mask
-reika-shell.service`. If you have enabled Waybar's own `waybar.service`,
+To have Waybar, mako, and polkit-gnome instead of the shell:
+`systemctl --user mask reika-shell.service`. The lock screen is the
+shell's `reika-lock` (swaylock where the shell is not installed). If you have enabled Waybar's own `waybar.service`,
 turn it off, or there are two bars.
 
 `/usr/share/reika/comp/config.toml` has these keys, and your own settings
@@ -170,12 +170,12 @@ sudo pacman -U reika-*.pkg.tar.zst
 
 On a system without another desktop:
 
-1. **Before the packages:** GNOME Keyring keeps passwords, mako shows
-   notifications, and Alacritty is the terminal of Meta+Enter. Without
-   GNOME Keyring first, pacman asks which password service to use.
+1. **Before the packages:** GNOME Keyring keeps passwords, and Alacritty
+   is the terminal of Meta+Enter. Without GNOME Keyring first, pacman asks
+   which password service to use.
 
    ```sh
-   sudo pacman -S --needed gnome-keyring mako alacritty
+   sudo pacman -S --needed gnome-keyring alacritty
    ```
 
 2. The packages, as above.
@@ -220,8 +220,8 @@ place, also in Plasma. `reika-desktop` takes KWallet as its Secret
 Service. `kwallet-pam`, which Plasma has, opens the wallet at login.
 Install the packages, log out, and choose **Reika** in the login screen.
 
-- **mako is optional here.** If it is installed, `reika-session` keeps it
-  out of Plasma (`/usr/lib/systemd/user/mako.service.d/reika-not-in-plasma.conf`),
+- **mako is optional** (the shell has notifications). If it is installed,
+  `reika-session` keeps it out of Plasma (`/usr/lib/systemd/user/mako.service.d/reika-not-in-plasma.conf`),
   as otherwise it can take Plasma's notifications. To use mako in Plasma
   as well, put an empty file of the same name in
   `~/.config/systemd/user/mako.service.d/`.
@@ -241,7 +241,7 @@ sudo pacman -Rns reika-desktop reika-session reika-comp reika-fonts reika-theme
 
 Then take out the PAM lines that you added, and the login screen that you
 enabled (`sudo systemctl disable greetd`, and enable the one from before).
-`mako`, `gnome-keyring`, and `alacritty` stay installed until you remove
+`gnome-keyring` and `alacritty` stay installed until you remove
 them, and GNOME Keyring's passwords stay in `~/.local/share/keyrings`.
 Reika leaves nothing in your systemd. Its log (`~/.local/state/reika`)
 and your own settings (`~/.config/reika`) stay until you delete them.

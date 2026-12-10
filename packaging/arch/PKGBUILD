@@ -59,14 +59,14 @@ package_reika-session() {
   # dbus-broker-units: the D-Bus of the user's systemd must take systemd's
   # environment, which dbus-daemon does not.
   depends=(reika-comp dbus dbus-broker-units glibc libgcc systemd)
-  optdepends=('reika-shell: the panel, the launcher, and the desktop'
+  optdepends=('reika-shell: the panel, the launcher, the desktop, notifications, the lock screen, and polkit prompts'
               'waybar: a bar, where the shell does not run'
-              'mako: notifications'
+              'mako: notifications, where the shell does not run'
               'fuzzel: the menus of the session, and a launcher where the shell does not run'
               'swayidle: your own idle settings (~/.config/reika/idle/swayidle.conf)'
-              'swaylock: locking'
+              'swaylock: locking, where the shell is not installed'
               'wlopm: turning the screens off, in your own idle settings'
-              'polkit-gnome: password prompts of polkit'
+              'polkit-gnome: password prompts of polkit, where the shell does not run'
               'alacritty: the terminal of Meta+Enter'
               'xdg-desktop-portal-gtk: file pickers and other portals'
               'xdg-desktop-portal-wlr: screen sharing and screenshots'
@@ -88,10 +88,18 @@ package_reika-desktop() {
   depends=(reika-theme reika-fonts reika-comp "reika-session=${pkgver}-${pkgrel}"
            org.freedesktop.secrets
            xdg-desktop-portal xdg-desktop-portal-gtk xdg-desktop-portal-wlr
-           pipewire wireplumber xorg-xwayland polkit polkit-gnome
-           reika-shell fuzzel swayidle swaylock wlopm)
-  optdepends=('mako: notifications, needed without another desktop (kept out of Plasma)'
+           pipewire wireplumber xorg-xwayland polkit
+           reika-shell fuzzel)
+  # The shell has notifications, the lock screen, and polkit's prompts, and
+  # reika-session the idle policy: the programs that did that before are
+  # only fallbacks now.
+  optdepends=('mako: notifications, where the shell does not run (kept out of Plasma)'
               'waybar: a bar, where the shell does not run'
+              'polkit-gnome: polkit prompts, where the shell does not run'
+              'swaylock: locking, where the shell is not installed'
+              'swayidle: your own idle settings (~/.config/reika/idle/swayidle.conf)'
+              'wlopm: turning the screens off, in your own idle settings'
+              'gnome-themes-extra: GTK 3 programs that follow a dark theme'
               'gnome-keyring: the Secret Service where only Reika is used, never where KWallet is'
               'pipewire-pulse: sound for programs that use PulseAudio, such as browsers'
               'greetd-tuigreet: a login screen (any that lists Wayland sessions works)'

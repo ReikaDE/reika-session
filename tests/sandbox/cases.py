@@ -1100,19 +1100,19 @@ def case_real_units():
         stub("init", "sleep 1.5; echo handed-over >> /tmp/started; touch /tmp/wallet-open")
         service = secrets()
         process = start(wallet_login(STUBS / "init", PAM_KWALLET5_LOGIN="/x"))
-        wait("everything", lambda: len(started()) >= 6)
+        wait("everything", lambda: len(started()) >= 5)
         time.sleep(0.5)
         lines = started()
         assert lines[0] == ["init", "wayland-test"], lines
         assert lines[1] == ["handed-over"], lines
         rest = sorted(line[0] for line in lines[2:])
-        # Waybar only where the shell does not run.
-        assert rest == ["autostart", "idle", "polkit", "shell"], lines
-        assert not active("reika-waybar.service")
+        # Waybar and polkit-gnome only where the shell does not run.
+        assert rest == ["autostart", "idle", "shell"], lines
+        assert not active("reika-waybar.service") and not active("reika-polkit-agent.service")
         assert all(line[-1] == "wayland-test" for line in lines if len(line) > 1), lines
         assert "KWallet is open" in LOG.read_text()
         assert not text("notifications"), "nothing to warn about"
-        assert active("mako.service") and not failed_units(), failed_units()
+        assert not failed_units(), failed_units()
         command("logout", "--now")
         assert process.wait(30) == 0, LOG.read_text()
         for unit in ("reika-shell.service", "mako.service", "reika-wallet.service", "app-plain@autostart.service"):
@@ -1133,7 +1133,7 @@ def case_autostart():
         units.entry("org.fcitx.Fcitx5", "X-KDE-autostart-after=panel", "fcitx5")
         systemctl("daemon-reload")
         process = start(wallet_login("/none"))
-        wait("the programs", lambda: len(started()) >= 6)
+        wait("the programs", lambda: len(started()) >= 5)
         time.sleep(0.7)
         names = sorted(line[1] for line in started() if line[0] in ("autostart", "fcitx5"))
         assert names == ["only-reika", "org.fcitx.Fcitx5", "plain"], started()
@@ -1549,6 +1549,37 @@ def case_waybar_instead():
         assert process.wait(30) == 0 and not failed_units(), failed_units()
 
 
+def case_shell_first():
+    """mako and polkit-gnome run only where the shell does not, as Waybar."""
+    notify = "busctl --user call org.freedesktop.Notifications /org/freedesktop/Notifications"
+    notify = [*notify.split(), "org.freedesktop.Notifications", "Notify", "susssasa{sv}i"]
+    notify += ["test", "0", "", "hello", "text", "0", "0", "0"]
+    with RealUnits():
+        drop_in = UNITS / "mako.service.d"
+        drop_in.mkdir()
+        shutil.copy("/data/mako/reika-shell-first.conf", drop_in)
+        systemctl("daemon-reload")
+        process = start(wallet_login("/none"))
+        wait("the shell", lambda: any(s[0] == "shell" for s in started()))
+        assert run(*notify, check=False).returncode != 0, "nobody shows it"
+        assert not active("mako.service") and not active("reika-polkit-agent.service")
+        assert "polkit" not in [s[0] for s in started()]
+        command("logout", "--now")
+        assert process.wait(30) == 0 and not failed_units(), failed_units()
+
+        reset()
+        masked = UNITS / "reika-shell.service"
+        masked.unlink()
+        masked.symlink_to("/dev/null")
+        systemctl("daemon-reload")
+        process = start(wallet_login("/none"))
+        wait("polkit-gnome", lambda: any(s[0] == "polkit" for s in started()))
+        run(*notify)
+        wait("mako", lambda: "hello" in text("notifications") and active("mako.service"))
+        command("logout", "--now")
+        assert process.wait(30) == 0 and not failed_units(), failed_units()
+
+
 def case_scopes_and_privileges():
     """Programs that the real compositor starts get scopes, and the allow
     list still knows them, and only them. Reika's own settings are valid."""
@@ -1669,7 +1700,7 @@ def case_keyring_autostart():
                 assert "--opt=1" in systemctl("show", "-P", "ExecStart", "app-opt@autostart.service")
                 stopped = [n for n in checked if n not in starts]
                 # And the three bridges.
-                enough = lambda: len(started()) >= len(starts) + 3 and text("notifications").count("\n") >= len(stopped)  # noqa: E731
+                enough = lambda: len(started()) >= len(starts) + 2 and text("notifications").count("\n") >= len(stopped)  # noqa: E731
                 wait(what, enough, 20)
                 time.sleep(0.7)
                 names = sorted(line[1] for line in started() if line[0] in ("autostart", "test-browser", "test-app"))
