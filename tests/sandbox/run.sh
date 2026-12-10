@@ -29,6 +29,52 @@ case $cgroup in
   *) echo "Not in a scope of its own: $cgroup" >&2; exit 1 ;;
 esac
 runtime=/run/user/$(id -u)
+
+# The installed Reika packages must not take the place of what the cases
+# install or take away themselves: a packaged reika-session.target, say, when
+# a case removes its own. bwrap cannot remove a file, so a directory with any
+# gets a tmpfs with everything else of the host's in it again.
+hide=()
+without() { # directory, then the names to leave out
+  local dir=$1 entry name keep
+  shift
+  hide+=(--tmpfs "$dir")
+  for entry in "$dir"/* "$dir"/.[!.]*; do
+    [ -e "$entry" ] || [ -L "$entry" ] || continue
+    keep=1
+    for name in "$@"; do
+      [ "${entry##*/}" = "$name" ] && keep=
+    done
+    if [ -z "$keep" ]; then
+      continue
+    elif [ -L "$entry" ]; then
+      hide+=(--symlink "$(readlink "$entry")" "$entry")
+    else
+      hide+=(--ro-bind "$entry" "$entry")
+    fi
+  done
+  hide+=(--remount-ro "$dir")
+}
+units=/usr/lib/systemd/user
+shopt -s nullglob
+names=("$units"/reika-*)
+[ ${#names[@]} -eq 0 ] || without "$units" "${names[@]##*/}"
+for dir in "$units"/*.d; do
+  names=("$dir"/reika-*)
+  [ ${#names[@]} -eq 0 ] || without "$dir" "${names[@]##*/}"
+done
+for file in /usr/share/xdg-desktop-portal/reika-portals.conf /usr/share/wayland-sessions/reika.desktop; do
+  [ -e "$file" ] && without "${file%/*}" "${file##*/}"
+done
+for dir in /usr/share/reika /usr/lib/reika-shell; do
+  [ -d "$dir" ] && hide+=(--tmpfs "$dir" --remount-ro "$dir")
+done
+# Not executable, so not found on PATH.
+for file in /usr/bin/reika-session /usr/bin/reika-comp; do
+  [ -e "$file" ] && hide+=(--ro-bind /dev/null "$file")
+done
+shopt -u nullglob
+
 real=()
 comp=${REIKA_COMP:-$repo/../reika-comp/target/debug/reika-comp}
 if [ -x "$comp" ]; then
@@ -42,6 +88,7 @@ status=0
 prlimit --core=1:1 timeout --kill-after=5 "${REIKA_SANDBOX_TIME:-900}" \
   bwrap --unshare-all --die-with-parent --new-session --clearenv \
   --ro-bind /usr /usr --ro-bind "$here/stubs/loginctl" /usr/bin/loginctl --symlink usr/bin /bin --symlink usr/lib /lib --symlink usr/lib /lib64 \
+  "${hide[@]}" \
   --ro-bind /etc/passwd /etc/passwd --ro-bind /etc/group /etc/group \
   --ro-bind /etc/machine-id /etc/machine-id --ro-bind-try /etc/fonts /etc/fonts \
   --proc /proc --dev /dev --tmpfs /tmp --perms 1777 --dir /tmp/.X11-unix \
