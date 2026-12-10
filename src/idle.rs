@@ -183,6 +183,10 @@ impl Idle {
                 let more = match sleep {
                     Sleep::Before => self.policy.before_sleep(),
                     Sleep::After => self.policy.after_sleep(),
+                    Sleep::Lock => {
+                        log("idle: logind asks to lock");
+                        vec![Effect::Lock]
+                    }
                 };
                 // Each in its order: the lock before sleep goes on.
                 self.apply(std::mem::take(&mut effects));

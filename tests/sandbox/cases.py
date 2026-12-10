@@ -1743,6 +1743,10 @@ class FakeLogind:
         wait("logind", lambda: run(*owner.split(), check=False).returncode == 0)
         return self
 
+    def lock_session(self):
+        run("busctl", f"--address={self.ADDRESS}", "call", "org.freedesktop.login1", "/org/freedesktop/login1",
+            "org.freedesktop.login1.Manager", "LockSession", "s", "1")
+
     def suspend(self):
         run("busctl", f"--address={self.ADDRESS}", "call", "org.freedesktop.login1", "/org/freedesktop/login1",
             "org.freedesktop.login1.Manager", "Suspend", "b", "false")
@@ -1793,7 +1797,8 @@ def logind_events():
 
 def case_idle_order():
     """Each stage in its order; a lock before sleep, from any cause, that is
-    confirmed before sleep goes on; and the times again after sleep."""
+    confirmed before sleep goes on; the times again after sleep; and
+    logind's Lock signal (`loginctl lock-session`)."""
     if not pathlib.Path("/reika-comp").exists():
         return "skipped: no reika-comp"
     if not shutil.which("swaylock"):
@@ -1817,6 +1822,11 @@ def case_idle_order():
             assert "session locked" in text("comp.log")
             wait("the times again", lambda: "Restart" in after(idle_lines(), "ReleaseSleep"))
             assert effects() == ["LockAndWait", "ReleaseSleep", "TakeSleep", "Restart"], effects()
+            # `loginctl lock-session` (the launcher's Lock) locks.
+            assert "`loginctl lock-session` locks (/org/freedesktop/login1/session/_31)" in idle_lines()
+            logind.lock_session()
+            wait("the lock", lambda: "logind asks to lock" in idle_lines())
+            wait("the lock", lambda: effects()[-1:] == ["Lock"])
             stop_idle(idle)
 
             # The stages, with timed sleep turned on by the user.
