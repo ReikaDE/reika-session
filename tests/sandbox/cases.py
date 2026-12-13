@@ -1629,7 +1629,7 @@ def case_scopes_and_privileges():
 
 NAMES = "mode comp-pid comp-env asked say say.new order part-env p ready menu-pid menu-answer menu-choices started "
 NAMES += "notifications wallet-open wallet-none trap crashed-once scope script moving prompt-answer prompts browsed"
-NAMES += " logind logind-refuse idle-paths logind-events logind-idle comp.log"
+NAMES += " logind logind-refuse idle-paths logind-events logind-idle logind-docked comp.log"
 BASELINE = {}
 
 
@@ -1741,6 +1741,7 @@ def case_keyring_autostart():
 
 
 IDLE_OWN = pathlib.Path.home() / ".config/reika/idle"
+SESSION_SETTINGS = pathlib.Path.home() / ".config/reika/session"
 EFFECTS = {"Dim", "Undim", "ScreensOff", "ScreensOn", "Lock", "Suspend", "LockAndWait", "ReleaseSleep", "TakeSleep",
            "Restart"}
 
@@ -1777,6 +1778,10 @@ class FakeLogind:
     def lock_session(self):
         run("busctl", f"--address={self.ADDRESS}", "call", "org.freedesktop.login1", "/org/freedesktop/login1",
             "org.freedesktop.login1.Manager", "LockSession", "s", "1")
+
+    def close_lid(self):
+        run("busctl", f"--address={self.ADDRESS}", "call", "org.freedesktop.login1", "/org/freedesktop/login1",
+            "org.reika.Sandbox", "CloseLid")
 
     def suspend(self):
         run("busctl", f"--address={self.ADDRESS}", "call", "org.freedesktop.login1", "/org/freedesktop/login1",
@@ -1860,11 +1865,14 @@ def case_idle_order():
             wait("the lock", lambda: effects()[-1:] == ["Lock"])
             stop_idle(idle)
 
-            # The stages, with timed sleep turned on by the user.
+            # The stages, with timed sleep turned on by the user, in the
+            # file of earlier versions: it moves into the settings.
             IDLE_OWN.mkdir(parents=True, exist_ok=True)
             (IDLE_OWN / "timed-sleep").write_text("on\n")
             LOG.write_text("")
             idle = start_idle("1,2,3,4")
+            assert not (IDLE_OWN / "timed-sleep").exists() and (IDLE_OWN / "timed-sleep.moved").exists()
+            assert 'when-idle = "on"' in (SESSION_SETTINGS / "session.toml").read_text()
             wait("sleep", lambda: "TakeSleep" in effects(), 20)
             wait("the times again", lambda: "Restart" in effects())
             assert effects()[:10] == ["Dim", "ScreensOff", "Lock", "Suspend", "LockAndWait", "ReleaseSleep",
@@ -1878,6 +1886,7 @@ def case_idle_order():
             finish(process, baseline)
     finally:
         shutil.rmtree(IDLE_OWN, ignore_errors=True)
+        shutil.rmtree(SESSION_SETTINGS, ignore_errors=True)
         shutil.rmtree(TMP / "idle-config", ignore_errors=True)
 
 
@@ -1913,8 +1922,8 @@ def case_idle_inhibitors():
     if not pathlib.Path("/reika-comp").exists():
         return "skipped: no reika-comp"
     baseline = environment()
-    IDLE_OWN.mkdir(parents=True, exist_ok=True)
-    (IDLE_OWN / "timed-sleep").write_text("off\n")
+    SESSION_SETTINGS.mkdir(parents=True, exist_ok=True)
+    (SESSION_SETTINGS / "session.toml").write_text('[sleep]\nwhen-idle = "off"\n')
     user_bus = f"--address=unix:path={RUNTIME}/bus"
     try:
         with FakeLogind():
@@ -1971,7 +1980,83 @@ def case_idle_inhibitors():
             command("logout", "--now")
             finish(process, baseline)
     finally:
-        shutil.rmtree(IDLE_OWN, ignore_errors=True)
+        shutil.rmtree(SESSION_SETTINGS, ignore_errors=True)
+        shutil.rmtree(TMP / "idle-config", ignore_errors=True)
+
+
+def settings(text):
+    """Writes the user's session settings as an editor saves: a new file,
+    renamed over the old one."""
+    SESSION_SETTINGS.mkdir(parents=True, exist_ok=True)
+    new = SESSION_SETTINGS / ".session.toml.new"
+    new.write_text(text)
+    new.rename(SESSION_SETTINGS / "session.toml")
+
+
+def case_idle_settings():
+    """The session's settings: the times by profile from the file, changes
+    applied while it runs, a broken file that changes nothing, and the lid:
+    logind's own, locked (not when docked), or nothing."""
+    if not pathlib.Path("/reika-comp").exists():
+        return "skipped: no reika-comp"
+    power = TMP / "power"
+    shutil.rmtree(power, ignore_errors=True)
+    (power / "AC").mkdir(parents=True)
+    (power / "AC/type").write_text("Mains\n")
+    (power / "AC/online").write_text("1\n")
+    more = {"REIKA_SESSION_POWER_SUPPLY": str(power)}
+    baseline = environment()
+    try:
+        with FakeLogind() as logind:
+            process = start(idle_compositor())
+            settings('version = 1\n[idle.plugged]\ndim = 0\noff = 20\n[sleep]\nwhen-idle = "off"\n')
+            idle = start_idle(**more)
+            lines = idle_lines()
+            assert "Plugged: dim 0, off 20, sleep 15 (minutes, 0 is never)" in lines, lines
+            assert "timed sleep: Off" in lines and "closing the lid: Sleep" in lines, lines
+            assert not [e for e in logind_events() if e[1].startswith("inhibit handle-lid-switch")]
+
+            # The lid locks: logind's lid inhibitor is held.
+            settings('version = 1\n[sleep]\nwhen-idle = "on"\n[lid]\nclosed = "lock"\n')
+            wait("reloaded", lambda: "the settings changed" in idle_lines())
+            wait("the lid", lambda: "closing the lid: Lock" in idle_lines())
+            lines = after(idle_lines(), "the settings changed")
+            assert "timed sleep: On" in lines and "Restart" in lines, lines
+            assert "Plugged: dim 5, off 10, sleep 15 (minutes, 0 is never)" in lines, lines
+            assert "inhibit handle-lid-switch block" in [e[1] for e in logind_events()]
+            logind.close_lid()
+            wait("locked", lambda: "the lid closed" in idle_lines())
+            wait("locked", lambda: effects()[-1:] == ["Lock"])
+            # Docked (an external monitor): logind's way, nothing.
+            (TMP / "logind-docked").write_text("")
+            logind.close_lid()
+            wait("docked", lambda: "the lid closed, docked: nothing" in idle_lines())
+            (TMP / "logind-docked").unlink()
+
+            # A broken file changes nothing.
+            settings("[lid\n")
+            wait("kept", lambda: any(l.startswith("the settings stay as they were") for l in idle_lines()))
+            assert "closing the lid: Lock" == [l for l in idle_lines() if l.startswith("closing the lid")][-1]
+
+            # Nothing: the inhibitor stays, and the lid does nothing.
+            settings('version = 1\n[lid]\nclosed = "nothing"\n')
+            wait("nothing", lambda: "closing the lid: Nothing" in idle_lines())
+            mark = len(idle_lines())
+            logind.close_lid()
+            wait("heard", lambda: [e for e in logind_events() if e[1] == "lid closed"][2:])
+            time.sleep(0.5)
+            assert "Lock" not in idle_lines()[mark:], idle_lines()[mark:]
+
+            # Back to logind's: the inhibitor is given back.
+            (SESSION_SETTINGS / "session.toml").unlink()
+            wait("logind's", lambda: "closing the lid: Sleep" in after(idle_lines(), "closing the lid: Nothing"))
+            wait("given back", lambda: "ended handle-lid-switch" in [e[1] for e in logind_events()])
+            stop_idle(idle)
+            command("logout", "--now")
+            finish(process, baseline)
+    finally:
+        shutil.rmtree(SESSION_SETTINGS, ignore_errors=True)
+        shutil.rmtree(power, ignore_errors=True)
         shutil.rmtree(TMP / "idle-config", ignore_errors=True)
 
 
@@ -2011,7 +2096,7 @@ def case_idle_s2idle():
             # Sleep from elsewhere still locks first.
             assert "inhibit sleep delay" in [e[1] for e in logind_events()]
             # The profile.
-            assert "Plugged" in idle_lines()
+            assert any(l.startswith("Plugged: ") for l in idle_lines()), idle_lines()
             (power / "AC/online").write_text("0\n")
             wait("on battery", lambda: "the profile changed to Battery" in idle_lines(), 15)
             assert "Restart" in after(idle_lines(), "the profile changed")
@@ -2037,7 +2122,7 @@ def case_idle_s2idle():
         if notifications:
             notifications.kill()
             notifications.wait()
-        for path in (sys_dir, power, IDLE_OWN, TMP / "idle-bin", TMP / "idle-config"):
+        for path in (sys_dir, power, IDLE_OWN, SESSION_SETTINGS, TMP / "idle-bin", TMP / "idle-config"):
             shutil.rmtree(path, ignore_errors=True)
 
 

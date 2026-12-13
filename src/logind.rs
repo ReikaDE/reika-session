@@ -5,7 +5,9 @@
 //! first, as swayidle `-w` did), its idle inhibitors (`systemd-inhibit
 //! --what=idle`, and the battery applet's switch), sleep, and the
 //! session's `Lock` signal (`loginctl lock-session`, as swayidle's `lock`
-//! line did).
+//! line did). And the lid, when the user's setting is not logind's: its
+//! `handle-lid-switch` inhibitor, and UPower's `LidIsClosed`, which says
+//! when the lid closes (logind's `LidClosed` sends no change).
 
 use std::{os::fd::RawFd, time::Duration};
 
@@ -17,6 +19,9 @@ const PATH: &str = "/org/freedesktop/login1";
 const MANAGER: &str = "org.freedesktop.login1.Manager";
 const SESSION: &str = "org.freedesktop.login1.Session";
 const USER: &str = "org.freedesktop.login1.User";
+const UPOWER: &str = "org.freedesktop.UPower";
+const UPOWER_PATH: &str = "/org/freedesktop/UPower";
+const PROPERTIES: &str = "org.freedesktop.DBus.Properties";
 const CALL: Duration = Duration::from_secs(2);
 
 pub struct Logind {
@@ -25,6 +30,8 @@ pub struct Logind {
     delay: Option<OwnedFd>,
     /// The session whose `Lock` signal locks.
     session: Option<dbus::Path<'static>>,
+    /// logind's `handle-lid-switch` inhibitor, while it is held.
+    lid: Option<OwnedFd>,
 }
 
 /// What came from logind.
@@ -35,6 +42,8 @@ pub enum Sleep {
     After,
     /// Asked to lock the session (`loginctl lock-session`).
     Lock,
+    /// The lid closed (UPower).
+    LidClosed,
 }
 
 fn add_match(connection: &Connection, rule: String) -> Result<(), String> {
@@ -67,6 +76,12 @@ impl Logind {
         let connection: Connection = channel.into();
         let rule = format!("type='signal',sender='{LOGIND}',interface='{MANAGER}',member='PrepareForSleep'");
         add_match(&connection, rule)?;
+        let rule = format!(
+            "type='signal',sender='{UPOWER}',interface='{PROPERTIES}',member='PropertiesChanged',path='{UPOWER_PATH}'"
+        );
+        if let Err(e) = add_match(&connection, rule) {
+            log(&format!("idle: the lid is not heard of: {e}"));
+        }
         // This program runs in the user's manager, outside the login's
         // session: the session is the user's display session.
         let session = display_session(&connection)
@@ -83,6 +98,7 @@ impl Logind {
             connection,
             delay: None,
             session,
+            lid: None,
         })
     }
 
@@ -107,6 +123,33 @@ impl Logind {
     /// Lets sleep go on.
     pub fn release_delay(&mut self) {
         self.delay = None;
+    }
+
+    /// Holds logind's `handle-lid-switch` inhibitor, or gives it back, so
+    /// that closing the lid does what the user chose instead of logind's.
+    pub fn hold_lid(&mut self, hold: bool) -> Result<(), String> {
+        if hold == self.lid.is_some() {
+            return Ok(());
+        }
+        if !hold {
+            self.lid = None;
+            return Ok(());
+        }
+        let manager = self.connection.with_proxy(LOGIND, PATH, CALL);
+        let arguments = ("handle-lid-switch", "Reika", "The session's lid setting", "block");
+        let (fd,): (OwnedFd,) = manager
+            .method_call(MANAGER, "Inhibit", arguments)
+            .map_err(error)?;
+        self.lid = Some(fd);
+        Ok(())
+    }
+
+    /// Whether logind counts the computer as docked: an external monitor
+    /// or a dock. logind leaves the lid alone then, by default.
+    pub fn docked(&self) -> Result<bool, String> {
+        use dbus::blocking::stdintf::org_freedesktop_dbus::Properties;
+        let manager = self.connection.with_proxy(LOGIND, PATH, CALL);
+        manager.get(MANAGER, "Docked").map_err(error)
     }
 
     /// Whether something blocks idle through logind.
@@ -139,6 +182,8 @@ impl Logind {
                 sleep.push(s);
             } else if is_lock(&message, self.session.as_ref()) {
                 sleep.push(Sleep::Lock);
+            } else if lid_closed(&message) {
+                sleep.push(Sleep::LidClosed);
             }
         }
         Ok(sleep)
@@ -150,6 +195,24 @@ fn is_lock(message: &Message, session: Option<&dbus::Path>) -> bool {
         && message.interface().as_deref() == Some(SESSION)
         && message.member().as_deref() == Some("Lock")
         && session.is_some_and(|session| message.path().as_ref() == Some(session))
+}
+
+/// UPower's `LidIsClosed` changed to true.
+fn lid_closed(message: &Message) -> bool {
+    use dbus::arg::{PropMap, prop_cast};
+    let ours = message.msg_type() == MessageType::Signal
+        && message.interface().as_deref() == Some(PROPERTIES)
+        && message.member().as_deref() == Some("PropertiesChanged")
+        && message.path().as_deref() == Some(UPOWER_PATH);
+    if !ours {
+        return false;
+    }
+    match message.read2::<String, PropMap>() {
+        Ok((interface, changed)) if interface == UPOWER => {
+            prop_cast::<bool>(&changed, "LidIsClosed").copied() == Some(true)
+        }
+        _ => false,
+    }
 }
 
 fn prepare_for_sleep(message: &Message) -> Option<Sleep> {

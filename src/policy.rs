@@ -60,6 +60,11 @@ impl Policy {
         }
     }
 
+    /// Timed sleep turned on or off; a sleep stage that acted stays.
+    pub fn set_sleeps(&mut self, sleeps: bool) {
+        self.sleeps = sleeps;
+    }
+
     pub fn inhibited(&self) -> bool {
         self.inhibited
     }

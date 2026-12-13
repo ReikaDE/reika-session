@@ -3,8 +3,10 @@
 
 //! `reika-session idle`, for `reika-idle.service`: the idle policy. It
 //! acts on the compositor's idle notifications (`policy`), with the times
-//! of the power profile (`power`), and serves the inhibitors that programs
-//! ask for on the session bus (`inhibit`). With the user's own
+//! of the power profile (`power`) from the session's settings
+//! (`settings`), which it reloads when they change, and serves the
+//! inhibitors that programs ask for on the session bus (`inhibit`). It
+//! also does what the settings say when the lid closes. With the user's own
 //! `~/.config/reika/idle/swayidle.conf`, it runs swayidle with that
 //! instead, and none of this.
 //!
@@ -13,6 +15,7 @@
 
 use std::{
     fs,
+    os::fd::AsRawFd,
     path::{Path, PathBuf},
     process::Command,
     time::{Duration, Instant},
@@ -26,6 +29,7 @@ use crate::{
     logind::{Logind, Sleep},
     policy::{Effect, Policy},
     power::{self, Profile, TimedSleep},
+    settings::{LidClosed, Settings},
     sys::{self, Signals},
     wayland::Wayland,
 };
@@ -79,6 +83,10 @@ struct Idle {
     logind_blocks: bool,
     policy: Policy,
     profile: Profile,
+    settings: Settings,
+    /// Changes to the settings' files; without it, they apply at the next start.
+    watcher: Option<reika_config::Watcher>,
+    sleep: TimedSleep,
     /// Tries left to send the notification about sleep on `s2idle`.
     untold: u32,
 }
@@ -96,7 +104,18 @@ impl Idle {
                 None
             }
         };
-        let sleep = power::timed_sleep();
+        if let (Some(old), Some(user)) = (power::old_timed_sleep_file(), crate::settings::user_file()) {
+            crate::settings::move_timed_sleep(&old, &user);
+        }
+        let layers = Settings::layers();
+        let settings = Settings::load(&layers).unwrap_or_else(|e| {
+            log(&format!("idle: the settings' defaults: {e}"));
+            Settings::builtin()
+        });
+        let watcher = reika_config::Watcher::new(&layers)
+            .inspect_err(|e| log(&format!("idle: settings are not watched: {e}")))
+            .ok();
+        let sleep = power::timed_sleep(settings.when_idle());
         log(&format!("idle: timed sleep: {sleep:?}"));
         let mut idle = Idle {
             signals,
@@ -107,12 +126,16 @@ impl Idle {
             logind_blocks: false,
             policy: Policy::new(sleep == TimedSleep::On),
             profile: power::profile(),
+            settings,
+            watcher,
+            sleep,
             untold: if sleep == TimedSleep::S2idleOnly {
                 TELL_TRIES
             } else {
                 0
             },
         };
+        idle.hold_lid();
         idle.tell_about_sleep();
         if let Some(logind) = &mut idle.logind
             && let Err(e) = logind.take_delay()
@@ -125,8 +148,67 @@ impl Idle {
     }
 
     fn watch(&mut self) {
-        log(&format!("idle: {:?}", self.profile));
-        self.wayland.watch(&power::stages(self.profile));
+        let times = self.settings.times(self.profile);
+        log(&format!(
+            "idle: {:?}: dim {}, off {}, sleep {} (minutes, 0 is never)",
+            self.profile, times.dim, times.off, times.sleep
+        ));
+        self.wayland.watch(&power::stages(times));
+    }
+
+    /// logind's lid inhibitor, unless the lid is logind's.
+    fn hold_lid(&mut self) {
+        let lid = self.settings.lid_closed();
+        let Some(logind) = &mut self.logind else {
+            return;
+        };
+        match logind.hold_lid(lid != LidClosed::Sleep) {
+            Ok(()) => log(&format!("idle: closing the lid: {lid:?}")),
+            Err(e) => log(&format!("idle: closing the lid is logind's: {e}")),
+        }
+    }
+
+    /// Reads the settings again after a change; what differs applies now.
+    fn reload(&mut self) -> Vec<Effect> {
+        let settings = match Settings::load(&Settings::layers()) {
+            Ok(settings) => settings,
+            Err(e) => {
+                log(&format!("idle: the settings stay as they were: {e}"));
+                return vec![];
+            }
+        };
+        if settings == self.settings {
+            return vec![];
+        }
+        log("idle: the settings changed");
+        let lid = settings.lid_closed() != self.settings.lid_closed();
+        self.settings = settings;
+        if lid {
+            self.hold_lid();
+        }
+        let sleep = power::timed_sleep(self.settings.when_idle());
+        if sleep != self.sleep {
+            log(&format!("idle: timed sleep: {sleep:?}"));
+            self.sleep = sleep;
+            self.policy.set_sleeps(sleep == TimedSleep::On);
+        }
+        self.policy.restart()
+    }
+
+    /// The lid closed: locks, if that is the setting and the computer is
+    /// not docked.
+    fn lid_closed(&self) -> Vec<Effect> {
+        if self.settings.lid_closed() != LidClosed::Lock {
+            return vec![];
+        }
+        if let Some(logind) = &self.logind
+            && logind.docked().unwrap_or(false)
+        {
+            log("idle: the lid closed, docked: nothing");
+            return vec![];
+        }
+        log("idle: the lid closed");
+        vec![Effect::Lock]
     }
 
     fn run(&mut self) -> Result<(), String> {
@@ -135,11 +217,16 @@ impl Idle {
             self.wayland.flush()?;
             let guard = self.wayland.prepare()?;
             let logind = self.logind.as_ref().map_or(-1, Logind::fd);
+            let settings = self.watcher.as_ref().map_or(-1, |w| {
+                use std::os::fd::AsFd;
+                w.as_fd().as_raw_fd()
+            });
             let mut poll = [
                 sys::poll_fd(self.signals.fd(), libc::POLLIN),
                 sys::poll_fd(Wayland::fd(&guard), libc::POLLIN),
                 sys::poll_fd(self.service.fd(), libc::POLLIN),
                 sys::poll_fd(logind, libc::POLLIN),
+                sys::poll_fd(settings, libc::POLLIN),
             ];
             let left = next.saturating_duration_since(Instant::now());
             sys::wait(&mut poll, Some(left)).map_err(|e| e.to_string())?;
@@ -155,6 +242,9 @@ impl Idle {
             }
 
             let mut effects = Vec::new();
+            if poll[4].revents != 0 && self.watcher.as_mut().is_some_and(|w| w.changed()) {
+                effects.extend(self.reload());
+            }
             let idle = self.wayland.dispatch_pending()?;
             if idle.iter().any(|(_, idle)| *idle) {
                 // An idle lock may be newer than the last look.
@@ -195,6 +285,7 @@ impl Idle {
                         log("idle: logind asks to lock");
                         vec![Effect::Lock]
                     }
+                    Sleep::LidClosed => self.lid_closed(),
                 };
                 // Each in its order: the lock before sleep goes on.
                 self.apply(std::mem::take(&mut effects));
@@ -312,16 +403,12 @@ impl Idle {
             self.untold = 0;
             return;
         }
-        let file = power::timed_sleep_file().map_or("~/.config/reika/idle/timed-sleep".into(), |f| {
-            f.display().to_string()
-        });
-        let text = format!(
-            "This computer only has s2idle sleep, without low-power idle, \
+        let text = "This computer only has s2idle sleep, without low-power idle, \
              so sleeping may save little power and has broken programs before. \
-             Screens still turn off and lock. To sleep when idle anyway, put \"on\" in {file}."
-        );
+             Screens still turn off and lock. To sleep when idle anyway, \
+             turn on \"Sleep when idle\" in Power settings.";
         let sent =
-            Bus::connect(self.files.dir()).and_then(|bus| bus.inform("Sleeping when idle is off", &text));
+            Bus::connect(self.files.dir()).and_then(|bus| bus.inform("Sleeping when idle is off", text));
         match sent {
             Ok(()) => {
                 let _ = fs::write(&told, "");

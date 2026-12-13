@@ -9,11 +9,16 @@ Suspend          Emits PrepareForSleep(true), waits until every delay is
                  given back (5 s at most, as logind), then emits
                  PrepareForSleep(false).
 BlockInhibited   "idle" while /tmp/logind-idle exists.
+Docked           True while /tmp/logind-docked exists.
 LockSession      Emits Lock on the session (`loginctl lock-session`).
 user/self        Display: session 1, the one LockSession locks.
+UPower           Owns org.freedesktop.UPower too. org.reika.Sandbox.CloseLid
+                 (on the manager's path) emits UPower's PropertiesChanged
+                 with LidIsClosed true.
 
 Each step goes to /tmp/logind-events, after the time (as in the session's
-log): suspend, released or timeout, woke; and inhibit WHAT MODE."""
+log): suspend, released or timeout, woke; inhibit WHAT MODE; and, for a
+block inhibitor, ended WHAT when its holder gives it back."""
 
 import fcntl
 import os
@@ -37,6 +42,10 @@ XML = f"""<node>
   <method name="LockSession"><arg type="s" direction="in"/></method>
   <signal name="PrepareForSleep"><arg type="b"/></signal>
   <property name="BlockInhibited" type="s" access="read"/>
+  <property name="Docked" type="b" access="read"/>
+</interface>
+<interface name="org.reika.Sandbox">
+  <method name="CloseLid"/>
 </interface>
 </node>"""
 USER_XML = """<node>
@@ -46,6 +55,7 @@ USER_XML = """<node>
 </node>"""
 LIMIT = 5.0
 delays = []
+blocks = []
 
 
 def event(text):
@@ -77,6 +87,15 @@ def wait_for_delays(since):
     return False
 
 
+def watch_blocks():
+    for what, fd in list(blocks):
+        if given_back(fd):
+            os.close(fd)
+            blocks.remove((what, fd))
+            event(f"ended {what}")
+    return True
+
+
 def woke():
     event("woke")
     sleep(False)
@@ -91,6 +110,8 @@ def call(_connection, _sender, _path, _interface, method, arguments, invocation)
         fcntl.fcntl(read, fcntl.F_SETFL, os.O_NONBLOCK)
         if mode == "delay":
             delays.append(read)
+        else:
+            blocks.append((what, read))
         fds = Gio.UnixFDList.new()
         index = fds.append(write)
         os.close(write)
@@ -99,6 +120,11 @@ def call(_connection, _sender, _path, _interface, method, arguments, invocation)
         event("lock-session")
         invocation.return_value(None)
         bus.emit_signal(None, SESSION_PATH, "org.freedesktop.login1.Session", "Lock", None)
+    elif method == "CloseLid":
+        event("lid closed")
+        invocation.return_value(None)
+        changed = GLib.Variant("(sa{sv}as)", ("org.freedesktop.UPower", {"LidIsClosed": GLib.Variant("b", True)}, []))
+        bus.emit_signal(None, "/org/freedesktop/UPower", "org.freedesktop.DBus.Properties", "PropertiesChanged", changed)
     elif method == "Suspend":
         event("suspend")
         invocation.return_value(None)
@@ -107,15 +133,20 @@ def call(_connection, _sender, _path, _interface, method, arguments, invocation)
         GLib.timeout_add(20, wait_for_delays, since)
 
 
-def get(_connection, _sender, _path, _interface, _name):
+def get(_connection, _sender, _path, _interface, name):
+    if name == "Docked":
+        return GLib.Variant("b", os.path.exists("/tmp/logind-docked"))
     return GLib.Variant("s", "sleep:idle" if os.path.exists("/tmp/logind-idle") else "")
 
 
 info = Gio.DBusNodeInfo.new_for_xml(XML)
 bus = Gio.bus_get_sync(Gio.BusType.SESSION)
 bus.register_object(PATH, info.interfaces[0], call, get, None)
+bus.register_object(PATH, info.interfaces[1], call, None, None)
+GLib.timeout_add(100, watch_blocks)
 user = Gio.DBusNodeInfo.new_for_xml(USER_XML)
 bus.register_object("/org/freedesktop/login1/user/self", user.interfaces[0], None,
                     lambda *_: GLib.Variant("(so)", ("1", SESSION_PATH)), None)
+Gio.bus_own_name_on_connection(bus, "org.freedesktop.UPower", Gio.BusNameOwnerFlags.NONE, None, lambda *_: os._exit(1))
 Gio.bus_own_name_on_connection(bus, "org.freedesktop.login1", Gio.BusNameOwnerFlags.NONE, None, lambda *_: os._exit(1))
 GLib.MainLoop().run()

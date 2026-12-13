@@ -1,0 +1,44 @@
+# SPDX-FileCopyrightText: 2026 ReikaDE contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# Reika's session settings: when idle, sleep, and the lid. Copy only the
+# keys you change to ~/.config/reika/session/session.toml; the session
+# applies them when the file is saved. The settings app's Power page writes
+# them there too.
+#
+# With ~/.config/reika/idle/swayidle.conf, swayidle runs that instead, and
+# none of this applies (see /usr/share/reika/idle/swayidle.example.conf).
+
+version = 1
+
+# Minutes of idle before each step, by power supply; 0 is never. The
+# screen dims, then turns off, and locks a minute after that. Sleep is
+# also timed only when [sleep] allows it.
+[idle.plugged]
+# Plugged in, or a computer without a battery.
+dim = 5
+off = 10
+sleep = 15
+
+[idle.battery]
+dim = 2
+off = 5
+sleep = 10
+
+[idle.low]
+# On battery at 10 % or less.
+dim = 1
+off = 2
+sleep = 5
+
+[sleep]
+# Whether the computer sleeps when idle: "on", "off", or "auto", which is
+# on unless it only has s2idle sleep without low-power idle, where sleep
+# may save little power and has broken programs before.
+when-idle = "auto"
+
+[lid]
+# When the lid closes: "sleep" (logind's own setting, usually sleep),
+# "lock" the screen (not with an external monitor in use: logind then
+# counts the laptop as docked), or "nothing".
+closed = "sleep"

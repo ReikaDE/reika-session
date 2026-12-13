@@ -10,7 +10,8 @@ StartLimitIntervalSec=60
 StartLimitBurst=4
 
 [Service]
-# The times follow the power supply. It also serves the inhibitors of
+# The times follow the power supply, from
+# ~/.config/reika/session/session.toml. It also serves the inhibitors of
 # org.freedesktop.ScreenSaver and org.freedesktop.PowerManagement. With
 # ~/.config/reika/idle/swayidle.conf, swayidle runs that instead (see
 # /usr/share/reika/idle/swayidle.example.conf).

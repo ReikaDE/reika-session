@@ -4,15 +4,10 @@
 //! Power: which idle times apply (from the kernel's power supplies), and
 //! dimming the screen (a backlight, through logind).
 //!
-//! The times are KDE's defaults, as the owner chose (2026-12-02). The
-//! screen is locked a minute after it is turned off, and before sleep.
-//! Sleep is only timed where it helps (`timed_sleep`).
-//!
-//! | | Dim | Off | Lock | Sleep |
-//! | --- | --- | --- | --- | --- |
-//! | Plugged in, or no battery | 5 min | 10 min | 11 min | 15 min |
-//! | On battery | 2 min | 5 min | 6 min | 10 min |
-//! | Battery at 10 % or less | 1 min | 2 min | 3 min | 5 min |
+//! The times are the session's settings (`settings`), by profile; their
+//! defaults are KDE's, as the owner chose (2026-12-02). The screen is
+//! locked a minute after it is turned off, and before sleep. Sleep is only
+//! timed where it helps (`timed_sleep`), unless the user says otherwise.
 //!
 //! **What cannot be read counts as plugged in,** which has the longest
 //! times. Only a backlight that the kernel has is dimmed, such as a
@@ -24,7 +19,10 @@ use std::{
     time::Duration,
 };
 
-use crate::policy::Stage;
+use crate::{
+    policy::Stage,
+    settings::{Times, WhenIdle},
+};
 
 const SUPPLIES: &str = "/sys/class/power_supply";
 const BACKLIGHTS: &str = "/sys/class/backlight";
@@ -39,15 +37,6 @@ pub enum Profile {
     Plugged,
     Battery,
     Low,
-}
-
-/// The times in seconds: dim, off, sleep. Locking is a minute after off.
-pub fn times(profile: Profile) -> [u32; 3] {
-    match profile {
-        Profile::Plugged => [300, 600, 900],
-        Profile::Battery => [120, 300, 600],
-        Profile::Low => [60, 120, 300],
-    }
 }
 
 fn read(path: &Path) -> Option<String> {
@@ -101,24 +90,37 @@ pub fn profile() -> Profile {
     profile_in(&supplies_dir())
 }
 
-/// Each stage's time: locking is a minute after the screens go off.
-pub fn stages(profile: Profile) -> [(Stage, Duration); 4] {
-    let [dim, off, sleep] = times(profile).map(|t| Duration::from_secs(t.into()));
-    let mut stages = [
-        (Stage::Dim, dim),
-        (Stage::Off, off),
-        (Stage::Lock, off + Duration::from_secs(60)),
-        (Stage::Sleep, sleep),
-    ];
-    // Seconds, for the sandbox's tests, and only in debug builds.
+/// Each stage's time, from the settings' minutes: locking is a minute
+/// after the screens go off. A stage set to never (0) is left out, and so
+/// is the lock with it; dimming is left out when it would not come before
+/// the screens go off.
+pub fn stages(times: Times) -> Vec<(Stage, Duration)> {
+    let minutes = |m: u32| (m > 0).then(|| Duration::from_secs(u64::from(m) * 60));
+    let (dim, off, sleep) = (minutes(times.dim), minutes(times.off), minutes(times.sleep));
+    let mut stages = Vec::new();
+    if let Some(dim) = dim
+        && off.is_none_or(|off| dim < off)
+    {
+        stages.push((Stage::Dim, dim));
+    }
+    if let Some(off) = off {
+        stages.push((Stage::Off, off));
+        stages.push((Stage::Lock, off + Duration::from_secs(60)));
+    }
+    if let Some(sleep) = sleep {
+        stages.push((Stage::Sleep, sleep));
+    }
+    // Seconds for each of the four stages, for the sandbox's tests, and
+    // only in debug builds.
     if cfg!(debug_assertions)
         && let Some(test) = std::env::var("REIKA_SESSION_IDLE_TIMES").ok()
     {
-        for (stage, text) in stages.iter_mut().zip(test.split(',')) {
-            if let Ok(seconds) = text.parse() {
-                stage.1 = Duration::from_secs(seconds);
-            }
-        }
+        let all = [Stage::Dim, Stage::Off, Stage::Lock, Stage::Sleep];
+        stages = all
+            .into_iter()
+            .zip(test.split(','))
+            .filter_map(|(stage, text)| Some((stage, Duration::from_secs(text.parse().ok()?))))
+            .collect();
     }
     stages
 }
@@ -134,8 +136,8 @@ pub enum TimedSleep {
     S2idleOnly,
 }
 
-/// The user's choice: "on" or "off" in this file.
-pub fn timed_sleep_file() -> Option<PathBuf> {
+/// The `timed-sleep` file of earlier versions, which `settings` moves.
+pub fn old_timed_sleep_file() -> Option<PathBuf> {
     let home = || Some(PathBuf::from(std::env::var_os("HOME")?).join(".config"));
     let config = std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from);
     let dir = config.filter(|d| d.is_absolute()).or_else(home)?;
@@ -144,11 +146,11 @@ pub fn timed_sleep_file() -> Option<PathBuf> {
 
 /// From the user's choice, `/sys/power/mem_sleep`, and the ACPI devices.
 /// What cannot be read does not turn sleep off.
-pub fn timed_sleep_in(own: Option<&Path>, mem_sleep: &Path, acpi: &Path) -> TimedSleep {
-    match own.and_then(read).as_deref() {
-        Some("on") => return TimedSleep::On,
-        Some("off") => return TimedSleep::Off,
-        _ => {}
+pub fn timed_sleep_in(own: WhenIdle, mem_sleep: &Path, acpi: &Path) -> TimedSleep {
+    match own {
+        WhenIdle::On => return TimedSleep::On,
+        WhenIdle::Off => return TimedSleep::Off,
+        WhenIdle::Auto => {}
     }
     let Some(modes) = read(mem_sleep) else {
         return TimedSleep::On;
@@ -171,7 +173,7 @@ pub fn timed_sleep_in(own: Option<&Path>, mem_sleep: &Path, acpi: &Path) -> Time
     }
 }
 
-pub fn timed_sleep() -> TimedSleep {
+pub fn timed_sleep(own: WhenIdle) -> TimedSleep {
     let mut sys = PathBuf::from("/sys");
     // For the sandbox's tests, and only in debug builds.
     if cfg!(debug_assertions)
@@ -179,12 +181,7 @@ pub fn timed_sleep() -> TimedSleep {
     {
         sys = test.into();
     }
-    let own = timed_sleep_file();
-    timed_sleep_in(
-        own.as_deref(),
-        &sys.join("power/mem_sleep"),
-        &sys.join("bus/acpi/devices"),
-    )
+    timed_sleep_in(own, &sys.join("power/mem_sleep"), &sys.join("bus/acpi/devices"))
 }
 
 /// The backlight to dim: the kernel's choice is the first of firmware,
@@ -316,39 +313,53 @@ mod tests {
 
     #[test]
     fn stage_times() {
-        let minutes = |m: u64| Duration::from_secs(m * 60);
-        let plugged = stages(Profile::Plugged);
-        let expected = [minutes(5), minutes(10), minutes(11), minutes(15)];
-        if std::env::var_os("REIKA_SESSION_IDLE_TIMES").is_none() {
-            assert_eq!(plugged.map(|s| s.1), expected);
+        if std::env::var_os("REIKA_SESSION_IDLE_TIMES").is_some() {
+            return;
         }
-        assert_eq!(plugged.map(|s| s.0), crate::policy::STAGES);
-        assert_eq!(times(Profile::Battery), [120, 300, 600]);
+        let minutes = |m: u64| Duration::from_secs(m * 60);
+        let times = |dim, off, sleep| Times { dim, off, sleep };
+        assert_eq!(
+            stages(times(5, 10, 15)),
+            [
+                (Stage::Dim, minutes(5)),
+                (Stage::Off, minutes(10)),
+                (Stage::Lock, minutes(11)),
+                (Stage::Sleep, minutes(15)),
+            ]
+        );
+        let kept = |t| stages(t).into_iter().map(|s| s.0).collect::<Vec<_>>();
+        assert_eq!(
+            kept(times(5, 0, 15)),
+            [Stage::Dim, Stage::Sleep],
+            "screens never off"
+        );
+        assert_eq!(
+            kept(times(10, 10, 0)),
+            [Stage::Off, Stage::Lock],
+            "no dimming at the same time"
+        );
+        assert_eq!(kept(times(0, 0, 0)), []);
     }
 
     #[test]
     fn timed_sleep_only_where_it_helps() {
         let dir = tempfile::tempdir().unwrap();
-        let (mem, acpi, own) = (
-            dir.path().join("mem_sleep"),
-            dir.path().join("acpi"),
-            dir.path().join("own"),
-        );
+        let (mem, acpi) = (dir.path().join("mem_sleep"), dir.path().join("acpi"));
         fs::create_dir(&acpi).unwrap();
-        let check = |own: Option<&Path>| timed_sleep_in(own, &mem, &acpi);
-        assert_eq!(check(None), TimedSleep::On, "nothing to read");
+        let check = |own| timed_sleep_in(own, &mem, &acpi);
+        assert_eq!(check(WhenIdle::Auto), TimedSleep::On, "nothing to read");
         fs::write(&mem, "s2idle [deep]\n").unwrap();
-        assert_eq!(check(None), TimedSleep::On);
+        assert_eq!(check(WhenIdle::Auto), TimedSleep::On);
         fs::write(&mem, "[s2idle]\n").unwrap();
-        assert_eq!(check(None), TimedSleep::S2idleOnly, "the desktop");
-        fs::write(&own, "on\n").unwrap();
-        assert_eq!(check(Some(&own)), TimedSleep::On, "the user's choice");
-        fs::write(&own, "maybe\n").unwrap();
-        assert_eq!(check(Some(&own)), TimedSleep::S2idleOnly);
+        assert_eq!(check(WhenIdle::Auto), TimedSleep::S2idleOnly, "the desktop");
+        assert_eq!(check(WhenIdle::On), TimedSleep::On, "the user's choice");
         fs::create_dir(acpi.join("PNP0D80:00")).unwrap();
-        assert_eq!(check(None), TimedSleep::On, "a laptop with low-power S0");
-        fs::write(&own, "off").unwrap();
-        assert_eq!(check(Some(&own)), TimedSleep::Off);
+        assert_eq!(
+            check(WhenIdle::Auto),
+            TimedSleep::On,
+            "a laptop with low-power S0"
+        );
+        assert_eq!(check(WhenIdle::Off), TimedSleep::Off);
     }
 
     #[test]

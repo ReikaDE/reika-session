@@ -19,6 +19,7 @@ mod power;
 mod programs;
 mod scope;
 mod session;
+mod settings;
 mod sys;
 mod wallet;
 mod wayland;
