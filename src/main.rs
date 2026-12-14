@@ -12,6 +12,7 @@ mod files;
 mod idle;
 mod inhibit;
 mod keyring;
+mod locale;
 mod logind;
 mod logout;
 mod policy;

@@ -35,6 +35,7 @@ use crate::{
     entries,
     environment::{self, Changes, Found},
     files::{self, Files, State, log},
+    locale,
     logout::{Effect, Input, Logout, Then},
     programs, scope,
     sys::{self, Handle, Process, Received, Signals},
@@ -245,6 +246,21 @@ fn login_values() -> environment::Values {
     login
 }
 
+/// The user's `locale.conf`, logged: the language is the first thing to
+/// look at when programs start in another one.
+fn user_locale() -> Option<environment::Values> {
+    let path = locale::path()?;
+    let values = locale::read(&path, log)?;
+    let lang = values.get("LANG").map_or("unset", String::as_str);
+    let names: Vec<&str> = values.keys().map(String::as_str).collect();
+    log(&format!(
+        "the language is {}'s: LANG {lang}; set: {}",
+        path.display(),
+        names.join(" ")
+    ));
+    Some(values)
+}
+
 /// Says what a start would do, and changes nothing.
 pub fn dry_run() -> Result<(), String> {
     let files = Files::new()?;
@@ -268,6 +284,7 @@ pub fn dry_run() -> Result<(), String> {
         dark: bus::prefers_dark(profile.as_deref()),
         data_dir: None,
         dconf,
+        locale: user_locale(),
     };
     for (name, value) in environment::for_manager(&login, &manager, &found, &Changes::new()) {
         println!("  {} {name}", if value.is_some() { "set" } else { "unset" });
@@ -488,6 +505,7 @@ impl Session {
             log(&e);
             None
         });
+        self.found.locale = user_locale();
         let own = environment::for_compositor(&login, &before, &self.found, names);
         self.start_compositor(&program, &own)?;
         let report = self.wait_until_ready()?;

@@ -111,6 +111,8 @@ pub struct Found {
     pub data_dir: Option<String>,
     /// Whether Reika's dconf profile is installed.
     pub dconf: bool,
+    /// The user's `locale.conf`, when there is one.
+    pub locale: Option<Values>,
 }
 
 /// The dconf profile programs get: the user's own, else Reika's when it is
@@ -182,6 +184,13 @@ pub fn for_compositor<'a>(
         .collect();
     let own = own_settings(login, manager, found).into_iter();
     changes.extend(own.map(|(name, value)| (name, Some(value))));
+    changes.extend(
+        found
+            .locale
+            .as_ref()
+            .map(crate::locale::changes)
+            .unwrap_or_default(),
+    );
     changes
 }
 
@@ -204,6 +213,13 @@ pub fn for_manager(login: &Values, manager: &Values, found: &Found, report: &Cha
     changes.extend(login_values.map(|(name, value)| (name.clone(), Some(value.clone()))));
     let own = own_settings(login, manager, found).into_iter();
     changes.extend(own.map(|(name, value)| (name, Some(value))));
+    changes.extend(
+        found
+            .locale
+            .as_ref()
+            .map(crate::locale::changes)
+            .unwrap_or_default(),
+    );
     changes.extend(report.clone());
     changes.retain(|name, value| manager.get(name) != value.as_ref());
     changes
@@ -254,6 +270,48 @@ mod tests {
             ("WAYLAND_SOCKET".into(), None),
             ("XDG_SESSION_TYPE".into(), Some("wayland".into())),
         ])
+    }
+
+    /// The user's `locale.conf` wins over the login's and systemd's locale,
+    /// and what it does not set is unset, for programs and the compositor.
+    #[test]
+    fn the_users_locale_file_decides_the_language() {
+        let login = values(&[
+            ("LANG", "en_US.UTF-8"),
+            ("LC_TIME", "de_DE.UTF-8"),
+            ("LC_ALL", "C"),
+        ]);
+        let manager = values(&[("LANG", "C.UTF-8"), ("LC_MESSAGES", "C")]);
+        let found = Found {
+            locale: Some(values(&[("LANG", "ja_JP.UTF-8"), ("LC_PAPER", "en_US.UTF-8")])),
+            ..Found::default()
+        };
+        let mut services = manager.clone();
+        apply(
+            &for_manager(&login, &manager, &found, &Changes::new()),
+            &mut services,
+        );
+        let locale: Values = services
+            .into_iter()
+            .filter(|(name, _)| name.starts_with("LANG") || name.starts_with("LC_"))
+            .collect();
+        assert_eq!(
+            locale,
+            values(&[("LANG", "ja_JP.UTF-8"), ("LC_PAPER", "en_US.UTF-8")])
+        );
+
+        let names = ["LANG", "LC_TIME", "LC_ALL", "PATH"].map(OsStr::new);
+        let comp = for_compositor(&login, &manager, &found, names);
+        assert_eq!(comp["LANG"].as_deref(), Some("ja_JP.UTF-8"));
+        assert_eq!(comp["LC_TIME"], None);
+        assert_eq!(comp["LC_ALL"], None);
+
+        // Without the file, as before: systemd's own LANG stays, and the
+        // login's LC_TIME is passed on.
+        let changes = for_manager(&login, &manager, &Found::default(), &Changes::new());
+        assert!(!changes.contains_key("LANG"));
+        assert_eq!(changes["LC_TIME"].as_deref(), Some("de_DE.UTF-8"));
+        assert!(!for_compositor(&login, &manager, &Found::default(), names).contains_key("LANG"));
     }
 
     #[test]
@@ -410,6 +468,7 @@ mod tests {
             dark: false,
             data_dir: Some("/run/r".into()),
             dconf: false,
+            locale: None,
         };
         for (old, new) in [
             ("", "/run/r:/usr/local/share:/usr/share"),

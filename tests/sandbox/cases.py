@@ -480,6 +480,43 @@ def case_own_settings():
         finish(process, baseline)
 
 
+def case_locale_file():
+    """The user's locale.conf decides the language at login: over the
+    login's and systemd's, for services and the compositor; what it does
+    not set is unset, and everything is put back at the end."""
+    conf = pathlib.Path.home() / ".config/locale.conf"
+    conf.parent.mkdir(parents=True, exist_ok=True)
+    conf.write_text(
+        "# Written by Reika's settings.\n"
+        "LANG=ja_JP.UTF-8\n"
+        'LC_PAPER="en_US.UTF-8"\n'
+        "LC_ALL=C\n"
+        f"NOT_LOCALE={SECRET}\n"
+    )
+    try:
+        systemctl("set-environment", "LANG=C.UTF-8", "LC_MESSAGES=C")
+        baseline = environment()
+        login = {**LOGIN, "LANG": "en_US.UTF-8", "LC_TIME": "de_DE.UTF-8", "LC_ALL": "C"}
+        process = start(login)
+        locale = {"LANG": "ja_JP.UTF-8", "LC_PAPER": "en_US.UTF-8"}
+
+        def of(values):
+            return {n: v for n, v in values.items() if n.startswith("LANG") or n.startswith("LC_")}
+
+        assert of(environment()) == locale, of(environment())
+        assert of(json.loads(text("comp-env"))) == locale, text("comp-env")
+        part = dict(v.split("=", 1) for v in wait("part.service", lambda: text("part-env")).split("\0") if v)
+        assert of(part) == locale, of(part)
+        log = LOG.read_text()
+        assert "the language is" in log and "LANG ja_JP.UTF-8" in log, log
+        assert "LC_ALL is not allowed" in log and "NOT_LOCALE" in log, log
+        assert SECRET not in log
+        command("logout", "--now")
+        finish(process, baseline)
+    finally:
+        conf.unlink(missing_ok=True)
+
+
 def scope_of(pid):
     return pathlib.Path(f"/proc/{pid}/cgroup").read_text().strip().rsplit("/", 1)[1]
 

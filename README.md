@@ -20,6 +20,13 @@ KWallet's place, also in Plasma.
 - **Only one desktop for each user at a time.** The user's systemd has one
   environment, so Reika does not start beside another desktop of the same
   user, or if it cannot ask `loginctl`.
+- **The language** comes from `~/.config/locale.conf` (`locale.conf(5)`,
+  which Reika's settings write) when the file is there: its `LANG`,
+  `LANGUAGE`, and `LC_*` win over the login's and systemd's, and the other
+  locale variables are unset. Without it, the language is left as the
+  login and systemd have it. Login shells read the file only when `LANG`
+  is unset, and a login screen sets it, so the session reads the file
+  itself, at login.
 - **Starting:** it waits up to 15 seconds for the compositor to be ready. If
   a step fails, everything is undone, and it ends with an error. It does not
   try again.
