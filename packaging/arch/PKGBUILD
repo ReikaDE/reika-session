@@ -60,6 +60,7 @@ package_reika-session() {
   # environment, which dbus-daemon does not.
   depends=(reika-comp dbus dbus-broker-units glibc libgcc systemd)
   optdepends=('reika-shell: the panel, the launcher, the desktop, notifications, the lock screen, and polkit prompts'
+              'reika-settings: the settings app'
               'waybar: a bar, where the shell does not run'
               'mako: notifications, where the shell does not run'
               'fuzzel: the menus of the session, and a launcher where the shell does not run'
@@ -89,7 +90,7 @@ package_reika-desktop() {
            org.freedesktop.secrets
            xdg-desktop-portal xdg-desktop-portal-gtk xdg-desktop-portal-wlr
            pipewire wireplumber xorg-xwayland polkit
-           reika-shell fuzzel)
+           reika-shell reika-settings fuzzel)
   # The shell has notifications, the lock screen, and polkit's prompts, and
   # reika-session the idle policy: the programs that did that before are
   # only fallbacks now.
