@@ -670,7 +670,7 @@ impl Session {
                         inputs.push(Input::Open { id, locked, names });
                     }
                     Some(Some(Event::Locked { id })) => self.locked(id),
-                    Some(Some(Event::Environment(_))) => log("a second report from the compositor"),
+                    Some(Some(Event::Environment(variables))) => self.later_report(variables),
                     Some(None) => {}
                 }
             }
@@ -774,6 +774,55 @@ impl Session {
 
     /// The compositor answers the latest request, and locked is locked:
     /// every command that waits gets its answer.
+    /// A later report: the compositor sends the cursor's theme and size
+    /// again when they change, so that what starts later gets them. Only
+    /// those are taken; logging out puts them back as they were.
+    fn later_report(&mut self, variables: Vec<(Vec<u8>, Option<Vec<u8>>)>) {
+        let (cursor, other): (Changes, Changes) = readable(variables)
+            .into_iter()
+            .partition(|(name, _)| name.starts_with("XCURSOR_"));
+        if !other.is_empty() {
+            let names: Vec<&str> = other.keys().map(String::as_str).collect();
+            log(&format!(
+                "a later report from the compositor, left out: {}",
+                names.join(" ")
+            ));
+        }
+        if cursor.is_empty() {
+            return;
+        }
+        self.programs.extend(cursor.clone());
+        let changed = Bus::connect(self.files.dir()).and_then(|bus| {
+            let manager = bus.environment()?;
+            bus.change_environment(&cursor)?;
+            Ok(manager)
+        });
+        match changed {
+            Ok(manager) => {
+                for (name, value) in cursor {
+                    if !self.state.changes.contains_key(&name) {
+                        self.state
+                            .before
+                            .insert(name.clone(), manager.get(&name).cloned());
+                    }
+                    self.state.changes.insert(name, value);
+                }
+                let names: Vec<&str> = self
+                    .state
+                    .changes
+                    .keys()
+                    .filter(|n| n.starts_with("XCURSOR_"))
+                    .map(String::as_str)
+                    .collect();
+                log(&format!("the cursor changed: {}", names.join(" ")));
+                if let Err(e) = self.files.save(&self.state) {
+                    log(&e);
+                }
+            }
+            Err(e) => log(&e),
+        }
+    }
+
     fn locked(&mut self, id: u32) {
         log(&format!("locked ({id})"));
         for command in self.locking.drain(..) {

@@ -194,6 +194,17 @@ pub fn for_compositor<'a>(
     changes
 }
 
+/// A locale variable the file leaves out but systemd has: systemd cannot
+/// unset its own (from `/etc/locale.conf`, or its default `LC_CTYPE`), only
+/// what was set over D-Bus, so it gets an empty value, which glibc and
+/// gettext take as unset.
+fn blank_if_kept(manager: &Values, name: String, value: Option<String>) -> (String, Option<String>) {
+    match value {
+        None if manager.contains_key(&name) => (name, Some(String::new())),
+        value => (name, value),
+    }
+}
+
 /// What to change in the environment of the user's systemd. `report` is
 /// what the compositor sets and unsets for programs.
 pub fn for_manager(login: &Values, manager: &Values, found: &Found, report: &Changes) -> Changes {
@@ -218,7 +229,9 @@ pub fn for_manager(login: &Values, manager: &Values, found: &Found, report: &Cha
             .locale
             .as_ref()
             .map(crate::locale::changes)
-            .unwrap_or_default(),
+            .unwrap_or_default()
+            .into_iter()
+            .map(|(name, value)| blank_if_kept(manager, name, value)),
     );
     changes.extend(report.clone());
     changes.retain(|name, value| manager.get(name) != value.as_ref());
@@ -273,7 +286,8 @@ mod tests {
     }
 
     /// The user's `locale.conf` wins over the login's and systemd's locale,
-    /// and what it does not set is unset, for programs and the compositor.
+    /// and what it does not set is unset (empty where systemd has it), for
+    /// programs and the compositor.
     #[test]
     fn the_users_locale_file_decides_the_language() {
         let login = values(&[
@@ -291,9 +305,13 @@ mod tests {
             &for_manager(&login, &manager, &found, &Changes::new()),
             &mut services,
         );
+        // systemd's own LC_MESSAGES cannot be unset, so it is empty.
+        assert_eq!(services["LC_MESSAGES"], "");
         let locale: Values = services
             .into_iter()
-            .filter(|(name, _)| name.starts_with("LANG") || name.starts_with("LC_"))
+            .filter(|(name, value)| {
+                (name.starts_with("LANG") || name.starts_with("LC_")) && !value.is_empty()
+            })
             .collect();
         assert_eq!(
             locale,

@@ -480,6 +480,25 @@ def case_own_settings():
         finish(process, baseline)
 
 
+def case_cursor_later():
+    """The compositor reports the cursor again after a change: systemd gets
+    the new theme and size, nothing else from that report, and the values
+    from before logging in come back at the end."""
+    systemctl("set-environment", "XCURSOR_THEME=Before")
+    baseline = environment()
+    process = start()
+    wait("the session", lambda: environment().get("WAYLAND_DISPLAY") == "wayland-test")
+    say([1, "XCURSOR_THEME=Later", "XCURSOR_SIZE=48", "WAYLAND_DISPLAY=elsewhere"])
+    wait("the new cursor", lambda: environment().get("XCURSOR_THEME") == "Later")
+    values = environment()
+    assert values["XCURSOR_SIZE"] == "48", values
+    assert values["WAYLAND_DISPLAY"] == "wayland-test", values
+    log = LOG.read_text()
+    assert "left out: WAYLAND_DISPLAY" in log and "the cursor changed: XCURSOR_SIZE XCURSOR_THEME" in log, log
+    command("logout", "--now")
+    finish(process, baseline)
+
+
 def case_locale_file():
     """The user's locale.conf decides the language at login: over the
     login's and systemd's, for services and the compositor; what it does
@@ -500,9 +519,12 @@ def case_locale_file():
         process = start(login)
         locale = {"LANG": "ja_JP.UTF-8", "LC_PAPER": "en_US.UTF-8"}
 
+        # Empty is unset: systemd cannot unset its own LC_TIME (from
+        # /etc/locale.conf), so it is empty for services.
         def of(values):
-            return {n: v for n, v in values.items() if n.startswith("LANG") or n.startswith("LC_")}
+            return {n: v for n, v in values.items() if (n.startswith("LANG") or n.startswith("LC_")) and v}
 
+        assert environment().get("LC_TIME") == "", environment()
         assert of(environment()) == locale, of(environment())
         assert of(json.loads(text("comp-env"))) == locale, text("comp-env")
         part = dict(v.split("=", 1) for v in wait("part.service", lambda: text("part-env")).split("\0") if v)

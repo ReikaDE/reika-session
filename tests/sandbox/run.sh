@@ -81,6 +81,8 @@ if [ -x "$comp" ]; then
   real=(--ro-bind "$comp" /reika-comp --ro-bind "$repo/../reika-comp/tests/data/theme" /theme)
 fi
 
+# LANG and LC_TIME are systemd's own, as a user's systemd gets them from
+# the system's /etc/locale.conf: it cannot unset them, only set them.
 # Programs that crash here must not reach the real systemd-coredump, which
 # the kernel starts for them, too: not with a limit of exactly 1 byte.
 # Not exec: the scope ends with this script, and so with all of the sandbox.
@@ -98,6 +100,6 @@ prlimit --core=1:1 timeout --kill-after=5 "${REIKA_SANDBOX_TIME:-900}" \
   --ro-bind "$here" /sandbox --ro-bind "$repo/data" /data --ro-bind "$repo/target/debug/reika-session" /bin-test/reika-session \
   "${real[@]}" --chdir /home/test \
   --setenv HOME /home/test --setenv XDG_RUNTIME_DIR "$runtime" --setenv PATH /usr/bin \
-  --setenv LANG C.UTF-8 --setenv PYTHONDONTWRITEBYTECODE 1 \
+  --setenv LANG C.UTF-8 --setenv LC_TIME C.UTF-8 --setenv PYTHONDONTWRITEBYTECODE 1 \
   python3 -I /sandbox/cases.py "$@" < /dev/null || status=$?
 exit "$status"
