@@ -22,7 +22,7 @@ url="https://github.com/ReikaDE/reika-session"
 license=(GPL-3.0-or-later)
 makedepends=(cargo git just)
 options=(!debug !lto)
-source=("${pkgbase}::git+${REIKA_SRC:+file://}${REIKA_SRC:-ssh://git@github.com/ReikaDE/reika-session.git}")
+source=("${pkgbase}::git+${REIKA_SRC:+file://}${REIKA_SRC:-https://github.com/ReikaDE/reika-session.git}")
 sha256sums=(SKIP)
 
 pkgver() {
@@ -89,11 +89,13 @@ package_reika-desktop() {
   depends=(reika-theme reika-fonts reika-comp "reika-session=${pkgver}-${pkgrel}"
            org.freedesktop.secrets
            xdg-desktop-portal xdg-desktop-portal-gtk xdg-desktop-portal-wlr
-           pipewire wireplumber xorg-xwayland polkit
+           pipewire wireplumber pipewire-pulse xorg-xwayland polkit
            reika-shell reika-settings fuzzel)
-  # The shell has notifications, the lock screen, and polkit's prompts, and
-  # reika-session the idle policy: the programs that did that before are
-  # only fallbacks now.
+  # fuzzel: the session's menu when logging out again while windows are
+  # still open. pipewire-pulse: the shell's volume applet and Settings'
+  # Sound page use PulseAudio's interface. The shell has notifications, the
+  # lock screen, and polkit's prompts, and reika-session the idle policy:
+  # the programs that did that before are only fallbacks now.
   optdepends=('mako: notifications, where the shell does not run (kept out of Plasma)'
               'waybar: a bar, where the shell does not run'
               'polkit-gnome: polkit prompts, where the shell does not run'
@@ -102,7 +104,6 @@ package_reika-desktop() {
               'wlopm: turning the screens off, in your own idle settings'
               'gnome-themes-extra: GTK 3 programs that follow a dark theme'
               'gnome-keyring: the Secret Service where only Reika is used, never where KWallet is'
-              'pipewire-pulse: sound for programs that use PulseAudio, such as browsers'
               'greetd-tuigreet: a login screen (any that lists Wayland sessions works)'
               'alacritty: the terminal of Meta+Enter'
               'fcitx5: input methods'
