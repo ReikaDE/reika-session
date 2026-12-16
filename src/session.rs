@@ -48,10 +48,11 @@ const GRAPHICAL_PRE: &str = "graphical-session-pre.target";
 const PORTALS: [&str; 2] = ["xdg-desktop-portal*.service", "*-xdg-desktop-portal-*.service"];
 /// What can have failed as the compositor went away. The next login must
 /// not start with that.
-const BRIDGES: [&str; 7] = [
+const BRIDGES: [&str; 8] = [
     "reika-wallet.service",
     "reika-wallet-warning.service",
     "reika-shell.service",
+    "reika-shell-gave-up.service",
     "reika-waybar.service",
     "reika-idle.service",
     "reika-polkit-agent.service",

@@ -456,6 +456,20 @@ impl Bus {
         Ok(id)
     }
 
+    /// Shows an urgent notification as soon as there is a notification
+    /// service, trying until `limit`: one that D-Bus starts can take a
+    /// moment, and one that the graphical session starts can come later.
+    pub fn notify_within(dir: &Path, title: &str, text: &str, limit: Duration) -> Result<(), String> {
+        let end = Instant::now() + limit;
+        loop {
+            match Bus::connect(dir).and_then(|bus| bus.notify(0, title, text)) {
+                Ok(_) => return Ok(()),
+                Err(e) if Instant::now() >= end => return Err(e),
+                Err(_) => std::thread::sleep(Duration::from_millis(500)),
+            }
+        }
+    }
+
     /// Shows a notification that is not urgent.
     pub fn inform(&self, title: &str, text: &str) -> Result<(), String> {
         let time = Duration::from_secs(1);

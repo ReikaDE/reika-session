@@ -87,14 +87,18 @@ the version in them.
 2. `graphical-session.target`
 3. **XDG autostart,** which also starts fcitx5, and these programs. Each is
    left out if it is not installed. After a crash, the first four are
-   started again, up to three times in a minute.
+   started again, up to three times in a minute. **If the shell crashes a
+   fourth time,** Waybar and polkit-gnome start in its place (if
+   installed), mako shows notifications, and a notification says where its
+   log is: `journalctl --user -u reika-shell`. The compositor's keys keep
+   working. The shell comes back at the next login.
 
 | Unit | Program | Your own settings |
 | --- | --- | --- |
 | `reika-shell.service` | `reika-shell`: the panel, the launcher, the desktop, notifications, the power prompt, polkit's password prompts, and the theme for other toolkits | `~/.config/reika/shell/shell.toml` |
-| `reika-waybar.service` | Waybar, a bar, only where the shell does not run as the session starts (not installed, or masked) | `config.jsonc` and `style.css` in `~/.config/reika/waybar/` |
+| `reika-waybar.service` | Waybar, a bar, only where the shell does not run: not installed, masked, or given up after crashes | `config.jsonc` and `style.css` in `~/.config/reika/waybar/` |
 | `reika-idle.service` | `reika-session idle`: dims a laptop's screen, turns the screens off, locks a minute later (with the compositor's locker), and sleeps. Plugged in or without a battery: after 5, 10, 11, and 15 minutes; on battery: 2, 5, 6, and 10; at 10 % or less: 1, 2, 3, and 5. **No timed sleep on a computer with only `s2idle`** and no low-power idle (a notification says so once per login). It serves `org.freedesktop.ScreenSaver` and `org.freedesktop.PowerManagement.Inhibit`, so games and video players keep the screens on, and honors logind's idle inhibitors. It locks before every sleep. Closing the lid sleeps (logind's own), locks (not while docked), or does nothing | `~/.config/reika/session/session.toml`, applied when saved: the times per power supply, sleep when idle, and the lid (see `resources/session.toml`; the settings app's Power page writes it). The `timed-sleep` file of earlier versions moves into it. `~/.config/reika/idle/swayidle.conf` runs swayidle instead, for every power supply (see `/usr/share/reika/idle/swayidle.example.conf`) |
-| `reika-polkit-agent.service` | polkit-gnome, only where the shell does not run as the session starts | |
+| `reika-polkit-agent.service` | polkit-gnome, only where the shell does not run (as for Waybar) | |
 | `mako.service` | mako, notifications, only where the shell does not run (mako's own unit, which D-Bus starts for a notification; kept out of Plasma) | `~/.config/mako/config` |
 
 To turn one off: `systemctl --user mask reika-idle.service`, for example.

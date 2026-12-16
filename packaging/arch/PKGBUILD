@@ -57,8 +57,9 @@ check() {
 
 package_reika-session() {
   # dbus-broker-units: the D-Bus of the user's systemd must take systemd's
-  # environment, which dbus-daemon does not.
-  depends=(reika-comp dbus dbus-broker-units glibc libgcc systemd)
+  # environment, which dbus-daemon does not. systemd 254: RestartMode= in
+  # reika-shell.service.
+  depends=(reika-comp dbus dbus-broker-units glibc libgcc 'systemd>=254')
   optdepends=('reika-shell: the panel, the launcher, the desktop, notifications, the lock screen, and polkit prompts'
               'reika-settings: the settings app'
               'waybar: a bar, where the shell does not run'

@@ -1639,6 +1639,65 @@ def case_shell_first():
         assert process.wait(30) == 0 and not failed_units(), failed_units()
 
 
+def panels():
+    return text("shell-out").count("panel HEADLESS-1: opened")
+
+
+def case_real_shell_crashes():
+    """The real shell, crashed with SIGABRT: its panel is back soon, and a
+    program started as its launcher does runs on. Past its limit, the
+    fallbacks start (question 40), and a notification says where to look.
+    (Not SIGSEGV: .NET's handler ignores one that kill sends. SIGABRT is
+    how glibc ends a program whose heap is broken.)"""
+    if not pathlib.Path("/reika-comp").exists():
+        return "skipped: no reika-comp"
+    if not pathlib.Path("/reika-shell/reika-shell").exists():
+        return "skipped: no reika-shell (its NativeAOT build)"
+    with RealUnits():
+        stub("shell", "exec /reika-shell/reika-shell >> /tmp/shell-out 2>&1")
+        # As installed: mako only where the shell does not run.
+        drop_in = UNITS / "mako.service.d"
+        drop_in.mkdir()
+        shutil.copy("/data/mako/reika-shell-first.conf", drop_in)
+        systemctl("daemon-reload")
+        baseline = environment()
+        process = start({**real_compositor(), "REIKA_SESSION_WALLET_INIT": "/none"})
+        try:
+            wait("the panel", lambda: panels() == 1, 30)
+        except AssertionError:
+            raise AssertionError(text("shell-out")[-2000:]) from None
+        display = {"WAYLAND_DISPLAY": environment()["WAYLAND_DISPLAY"]}
+        program = subprocess.Popen([SESSION, "run", "--", "sleep", "9876"], env={**LOGIN, **display})
+        wait("the program's scope", lambda: scope_of(program.pid).startswith("app-reika-sleep-"))
+        # Four starts in a minute: three crashes come back.
+        took = []
+        for crash in range(1, 5):
+            pid = int(systemctl("show", "-P", "MainPID", "reika-shell.service"))
+            assert pid > 0, crash
+            began = time.monotonic()
+            os.kill(pid, signal.SIGABRT)
+            if crash == 4:
+                break
+            wait("the panel, again", lambda: panels() == crash + 1, 10)
+            took.append(time.monotonic() - began)
+            assert "waybar" not in [s[0] for s in started()], "no bar while it comes back"
+        # RestartSec=1, then the shell's own start.
+        assert max(took) < 2, took
+        wait("the shell to give up", lambda: "reika-shell.service" in failed_units(), 10)
+        wait("the fallbacks", lambda: {"waybar", "polkit"} <= {s[0] for s in started()})
+        wait("the notification", lambda: "journalctl --user -u reika-shell" in text("notifications"), 15)
+        assert active("mako.service")
+        assert [s[0] for s in started()].count("shell") == 4, started()
+        assert program.poll() is None and alive(program.pid), "the program runs on"
+        assert "the shell crashed too often" in LOG.read_text()
+        command("logout", "--now")
+        assert process.wait(30) == 0, LOG.read_text()
+        program.wait(20)
+        assert not failed_units(), failed_units()
+        assert environment() == baseline
+    return f"ok, the panel came back after {', '.join(f'{t:.1f}' for t in took)} s"
+
+
 def case_scopes_and_privileges():
     """Programs that the real compositor starts get scopes, and the allow
     list still knows them, and only them. Reika's own settings are valid."""
@@ -1688,7 +1747,7 @@ def case_scopes_and_privileges():
 
 NAMES = "mode comp-pid comp-env asked say say.new order part-env p ready menu-pid menu-answer menu-choices started "
 NAMES += "notifications wallet-open wallet-none trap crashed-once scope script moving prompt-answer prompts browsed"
-NAMES += " logind logind-refuse idle-paths logind-events logind-idle logind-docked comp.log"
+NAMES += " logind logind-refuse idle-paths logind-events logind-idle logind-docked comp.log shell-out"
 BASELINE = {}
 
 

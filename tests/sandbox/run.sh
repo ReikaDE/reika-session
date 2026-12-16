@@ -12,6 +12,9 @@
 #
 # REIKA_COMP is the compositor for the cases with a real one (default: the
 # debug build beside this repository; without one, they are skipped).
+# REIKA_SHELL is the directory of the shell's NativeAOT build, with its
+# libraries, for the case with the real shell (default: the one beside this
+# repository).
 set -e
 here=$(cd "$(dirname "$0")" && pwd)
 repo=$(cd "$here/../.." && pwd)
@@ -79,6 +82,10 @@ real=()
 comp=${REIKA_COMP:-$repo/../reika-comp/target/debug/reika-comp}
 if [ -x "$comp" ]; then
   real=(--ro-bind "$comp" /reika-comp --ro-bind "$repo/../reika-comp/tests/data/theme" /theme)
+fi
+shell=${REIKA_SHELL:-$repo/../reika-shell/artifacts/aot/Reika.Shell}
+if [ -x "$shell/reika-shell" ]; then
+  real+=(--ro-bind "$shell" /reika-shell)
 fi
 
 # LANG and LC_TIME are systemd's own, as a user's systemd gets them from

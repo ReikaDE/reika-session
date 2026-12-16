@@ -1,0 +1,14 @@
+# SPDX-FileCopyrightText: 2026 ReikaDE contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+[Unit]
+Description=Notification that the shell stopped after crashing
+PartOf=graphical-session.target
+Requisite=graphical-session.target
+After=reika-waybar.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/reika-session shell-gave-up
+TimeoutStartSec=20
+Slice=session.slice

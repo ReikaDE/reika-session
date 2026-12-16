@@ -9,6 +9,12 @@ After=graphical-session.target
 ConditionFileIsExecutable=/usr/lib/reika-shell/reika-shell
 StartLimitIntervalSec=60
 StartLimitBurst=4
+# Past that limit, the programs that work where the shell does not: Waybar
+# and polkit-gnome, if installed (their conditions pass now), and a
+# notification, which D-Bus gives to mako for the same reason. Only then:
+# with RestartMode=direct (below), a restart does not pass through the
+# failed state, which would trigger OnFailure= each time.
+OnFailure=reika-waybar.service reika-polkit-agent.service reika-shell-gave-up.service
 
 [Service]
 # It ends with status 0 when the compositor goes and when it is stopped, so
@@ -16,6 +22,7 @@ StartLimitBurst=4
 # scopes.
 ExecStart=/usr/lib/reika-shell/reika-shell
 Restart=on-failure
+RestartMode=direct
 RestartSec=1
 TimeoutStopSec=5
 Slice=session.slice

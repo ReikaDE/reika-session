@@ -209,21 +209,14 @@ pub fn warn() -> Result<(), String> {
     let problem = Problem::ALL.into_iter().find(|p| p.name() == text);
     let problem = problem.unwrap_or(Problem::Unknown);
     let body = format!("{} {ADVICE}", problem.text());
-    let end = Instant::now() + NOTIFY;
-    loop {
-        match Bus::connect(files.dir()).and_then(|bus| bus.notify(0, TITLE, &body)) {
-            Ok(_) => {
-                let _ = fs::remove_file(path);
-                return Ok(());
-            }
-            Err(e) if Instant::now() >= end => {
-                // A system without notifications is no failed unit.
-                log(&format!("the warning about KWallet was not shown: {e}"));
-                return Ok(());
-            }
-            Err(_) => std::thread::sleep(Duration::from_millis(500)),
+    match Bus::notify_within(files.dir(), TITLE, &body, NOTIFY) {
+        Ok(()) => {
+            let _ = fs::remove_file(path);
         }
+        // A system without notifications is no failed unit.
+        Err(e) => log(&format!("the warning about KWallet was not shown: {e}")),
     }
+    Ok(())
 }
 
 #[cfg(test)]

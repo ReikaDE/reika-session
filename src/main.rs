@@ -21,6 +21,7 @@ mod programs;
 mod scope;
 mod session;
 mod settings;
+mod shell;
 mod sys;
 mod wallet;
 mod wayland;
@@ -81,6 +82,7 @@ fn main() {
         // For the session's units.
         ["wallet"] => wallet::run(),
         ["wallet-warning"] => wallet::warn(),
+        ["shell-gave-up"] => shell::gave_up(),
         ["idle"] => std::process::exit(idle::run(None)),
         ["idle", swayidle] => std::process::exit(idle::run(Some(swayidle))),
         ["dim"] => idle::dim(),
