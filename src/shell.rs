@@ -11,14 +11,11 @@ use std::time::Duration;
 use crate::{
     bus::Bus,
     files::{self, Files, log},
+    words::Language,
 };
 
 /// mako, which D-Bus starts now that the shell is gone, can take a moment.
 const NOTIFY: Duration = Duration::from_secs(10);
-const TITLE: &str = "The shell stopped";
-const TEXT: &str = "It crashed several times in a row, so the panel and the launcher are gone \
-                    until the next login. The compositor's keys still work. To see why: \
-                    journalctl --user -u reika-shell";
 
 /// `reika-session shell-gave-up`: says so in a notification, if anything
 /// can show one, and in the session's log.
@@ -26,7 +23,9 @@ pub fn gave_up() -> Result<(), String> {
     let files = Files::new()?;
     files::open_log(false);
     log("the shell crashed too often; the fallbacks start");
-    if let Err(e) = Bus::notify_within(files.dir(), TITLE, TEXT, NOTIFY) {
+    let words = Language::current();
+    let (title, text) = (words.shell_stopped(), words.shell_stopped_text());
+    if let Err(e) = Bus::notify_within(files.dir(), title, text, NOTIFY) {
         // A system without notifications is no failed unit.
         log(&format!(
             "the notification that the shell stopped was not shown: {e}"

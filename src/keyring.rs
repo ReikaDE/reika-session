@@ -28,6 +28,7 @@ use crate::{
     control, environment,
     files::{Files, log},
     scope,
+    words::{Finding, Language},
 };
 
 /// How long the user may take to enter the password.
@@ -44,24 +45,20 @@ fn prompt_time() -> Duration {
     PROMPT
 }
 
-/// After the time is over, GNOME Keyring's prompt stays until it is answered.
-const STAYS: &str = " Its password prompt may still be open: after unlocking, start the program again.";
-
-const ADVICE: &str = "It could lose its saved passwords and cookies.";
-
-fn text(problem: &Keyring) -> &'static str {
-    match problem {
-        Keyring::Open => "",
-        Keyring::NotRunning => "GNOME Keyring is not running.",
-        Keyring::KWallet => "Passwords are kept in KWallet here, which Reika cannot check yet.",
-        Keyring::Other => "Another program is used instead of GNOME Keyring.",
-        Keyring::Missing => "There is no keyring yet. Log in with your password to make one.",
-        Keyring::Locked(_) => "The keyring is locked.",
+/// What is wrong with the keyring, if anything.
+fn found(keyring: &Keyring) -> Option<Finding> {
+    match keyring {
+        Keyring::Open => None,
+        Keyring::NotRunning => Some(Finding::KeyringNotRunning),
+        Keyring::KWallet => Some(Finding::KeyringKWallet),
+        Keyring::Other => Some(Finding::KeyringOther),
+        Keyring::Missing => Some(Finding::KeyringMissing),
+        Keyring::Locked(_) => Some(Finding::KeyringLocked),
     }
 }
 
 /// Nothing if the program may start, else why not.
-fn problem(bus: &Bus) -> Option<String> {
+fn problem(bus: &Bus, words: Language) -> Option<String> {
     let look = || bus.keyring();
     let mut keyring = match look() {
         Ok(keyring) => keyring,
@@ -79,21 +76,23 @@ fn problem(bus: &Bus) -> Option<String> {
             Err(e) => return Some(format!("{e}.")),
         };
     }
-    let mut problem = text(&keyring).to_string();
-    if stays && matches!(keyring, Keyring::Locked(_)) {
-        problem.push_str(STAYS);
-    }
-    (keyring != Keyring::Open).then_some(problem)
+    let problem = words.finding(found(&keyring)?);
+    Some(if stays && matches!(keyring, Keyring::Locked(_)) {
+        words.join(&[problem, words.keyring_prompt_stays()])
+    } else {
+        problem.to_owned()
+    })
 }
 
 /// Becomes the program, or says why it does not start it. Only returns in
 /// the second case, with the status that shells use.
 pub fn run(command: &[OsString]) -> i32 {
+    let words = Language::current();
     let bus = Files::new().and_then(|files| Bus::connect(files.dir()));
     let problem = match (&bus, command) {
         // From a menu entry (`entries`).
-        (_, []) => Some("Its menu entry has a command that Reika cannot check.".into()),
-        (Ok(bus), _) => problem(bus),
+        (_, []) => Some(words.menu_entry_unclear().into()),
+        (Ok(bus), _) => problem(bus, words),
         (Err(e), _) => Some(format!("{e}.")),
     };
     let Some(problem) = problem else {
@@ -102,12 +101,12 @@ pub fn run(command: &[OsString]) -> i32 {
     };
     let program = command
         .first()
-        .map_or(OsStr::new("The program"), OsString::as_os_str);
+        .map_or(OsStr::new(words.the_program()), OsString::as_os_str);
     let name = Path::new(program)
         .file_name()
         .unwrap_or(program)
         .to_string_lossy();
-    refuse(bus.ok(), &name, &problem)
+    refuse(bus.ok(), &name, &problem, words)
 }
 
 /// systemd's condition for an autostart entry: 0 if it may start. Always
@@ -119,25 +118,27 @@ pub fn autostart(name: &str, unclear: bool) -> i32 {
         return 0;
     }
     let bus = files.and_then(|files| Bus::connect(files.dir()));
+    let words = Language::current();
     let problem = match &bus {
-        _ if unclear => Some("Its autostart entry has a command that Reika cannot check.".into()),
-        Ok(bus) => problem(bus),
+        _ if unclear => Some(words.autostart_entry_unclear().into()),
+        Ok(bus) => problem(bus, words),
         Err(e) => Some(format!("{e}.")),
     };
     match problem {
-        Some(problem) => refuse(bus.ok(), name, &problem),
+        Some(problem) => refuse(bus.ok(), name, &problem, words),
         None => 0,
     }
 }
 
 /// Says why a program was not started. Returns the status for that.
-fn refuse(bus: Option<Bus>, name: &str, problem: &str) -> i32 {
-    eprintln!("reika-session: {name} was not started. {problem} {ADVICE}");
-    if let Some(bus) = bus {
-        let body = format!("{problem} {ADVICE}");
-        if let Err(e) = bus.notify(0, &format!("{name} was not started"), &body) {
-            eprintln!("reika-session: {e}");
-        }
+fn refuse(bus: Option<Bus>, name: &str, problem: &str, words: Language) -> i32 {
+    let (title, advice) = (words.not_started(name), words.keyring_advice());
+    let body = words.join(&[problem, advice]);
+    eprintln!("reika-session: {title}{} {body}", words.full_stop());
+    if let Some(bus) = bus
+        && let Err(e) = bus.notify(0, &title, &body)
+    {
+        eprintln!("reika-session: {e}");
     }
     126
 }

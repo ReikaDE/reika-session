@@ -40,6 +40,7 @@ use crate::{
     programs, scope,
     sys::{self, Handle, Process, Received, Signals},
     wire::{Event, Request},
+    words::Language,
 };
 
 pub const TARGET: &str = "reika-session.target";
@@ -76,10 +77,6 @@ const COMPOSITOR: Duration = Duration::from_secs(10);
 const PORTALS_STOP: Duration = Duration::from_secs(5);
 /// How long a new session waits for a cleanup.
 const CLEANUP: Duration = Duration::from_secs(40);
-
-const KEEP_WAITING: &str = "Keep waiting";
-const CANCEL: &str = "Cancel the logout";
-const NOW: &str = "Log out anyway";
 
 /// The hidden command that becomes the compositor (`hold`).
 pub const HOLD: &str = "hold-compositor";
@@ -425,13 +422,8 @@ fn run(files: Files, lock: File) -> Result<(), String> {
     }
 }
 
-const LOG_OUT: &str = "Log out";
-const SUSPEND: &str = "Suspend";
-const RESTART: &str = "Restart";
-const SHUT_DOWN: &str = "Shut down";
-
-/// What fuzzel's menu chose, if anything.
-fn choose(prompt: &str, choices: &[&str]) -> Result<Option<String>, String> {
+/// Which of the choices fuzzel's menu chose, if any.
+fn choose(prompt: &str, choices: &[&str]) -> Result<Option<usize>, String> {
     let mut child = Command::new("fuzzel")
         .args([
             "--dmenu",
@@ -451,30 +443,25 @@ fn choose(prompt: &str, choices: &[&str]) -> Result<Option<String>, String> {
     }
     let output = child.wait_with_output().map_err(|e| format!("fuzzel: {e}"))?;
     let chosen = String::from_utf8_lossy(&output.stdout).trim().to_owned();
-    Ok(choices.contains(&chosen.as_str()).then_some(chosen))
+    Ok(choices.iter().position(|&c| c == chosen))
 }
 
 /// `reika-session power`, from the launcher or the bar: a choice, and then a
 /// question.
 pub fn power_menu() -> Result<(), String> {
-    let Some(choice) = choose("Power: ", &[LOG_OUT, SUSPEND, RESTART, SHUT_DOWN])? else {
+    let words = Language::current();
+    let Some(choice) = choose(words.power_prompt(), &words.power_choices())? else {
         return Ok(());
     };
-    let yes = format!("Yes, {}", choice.to_lowercase());
-    let question = match choice.as_str() {
-        LOG_OUT => "Log out? ",
-        SUSPEND => "Suspend? ",
-        RESTART => "Restart? Programs are asked to close first. ",
-        _ => "Shut down? Programs are asked to close first. ",
-    };
-    if choose(question, &[&yes, "No"])?.as_deref() != Some(yes.as_str()) {
+    let yes = words.power_yes(choice);
+    if choose(words.power_question(choice), &[&yes, words.no()])? != Some(0) {
         return Ok(());
     }
     let socket = Files::new()?.socket();
-    match choice.as_str() {
-        LOG_OUT => control::send(&socket, "logout").map(drop),
-        SUSPEND => bus::logind("suspend"),
-        RESTART => control::send(&socket, "restart").map(drop),
+    match choice {
+        0 => control::send(&socket, "logout").map(drop),
+        1 => bus::logind("suspend"),
+        2 => control::send(&socket, "restart").map(drop),
         _ => control::send(&socket, "shutdown").map(drop),
     }
 }
@@ -735,18 +722,16 @@ impl Session {
                 Effect::Show(id) => self.tell(Request::Show { id }),
                 Effect::Notify(names) => {
                     let names: Vec<String> = names.iter().map(|n| format!("• {}", plain(n))).collect();
-                    let text = format!(
-                        "{}\n\nAnswer or close them, or log out again to choose.",
-                        names.join("\n")
-                    );
-                    self.notify("Logging out waits for these windows", &text);
+                    let words = self.words();
+                    let text = words.logout_waits_text(&names.join("\n"));
+                    self.notify(words.logout_waits(), &text);
                 }
                 Effect::CloseNotification => self.close_notification(),
                 Effect::OpenMenu => {
                     if let Err(e) = self.open_menu() {
                         log(&format!("no menu: {e}"));
-                        let text = "Run \"reika-session logout --now\" or \"reika-session logout --cancel\".";
-                        self.notify("Logging out is waiting, and the menu did not open", text);
+                        let words = self.words();
+                        self.notify(words.logout_no_menu(), words.logout_no_menu_text());
                         logout.handle(Instant::now(), Input::MenuClosed);
                     }
                 }
@@ -849,6 +834,14 @@ impl Session {
         }
     }
 
+    /// The language of the session's programs: the user's `locale.conf`, else the login's.
+    fn words(&self) -> Language {
+        Language::from(|name| match self.programs.get(name) {
+            Some(value) => value.clone(),
+            None => std::env::var(name).ok(),
+        })
+    }
+
     fn close_notification(&mut self) {
         let id = std::mem::take(&mut self.notification);
         if id != 0
@@ -861,7 +854,12 @@ impl Session {
     fn open_menu(&mut self) -> Result<(), String> {
         self.close_menu();
         let mut command = Command::new("fuzzel");
-        command.args(["--dmenu", "--lines=3", "--prompt=Log out: "]);
+        let words = self.words();
+        command.args([
+            "--dmenu",
+            "--lines=3",
+            &format!("--prompt={}", words.logout_prompt()),
+        ]);
         command.stdin(Stdio::piped()).stdout(Stdio::piped());
         for (name, value) in &self.programs {
             match value {
@@ -870,7 +868,12 @@ impl Session {
             };
         }
         let mut child = command.spawn().map_err(|e| format!("fuzzel: {e}"))?;
-        let choices = format!("{KEEP_WAITING}\n{CANCEL}\n{NOW}\n");
+        let choices = format!(
+            "{}\n{}\n{}\n",
+            words.keep_waiting(),
+            words.cancel_logout(),
+            words.log_out_anyway()
+        );
         // This fits into the pipe, so it does not wait for the menu.
         let written = child.stdin.take().map(|mut i| i.write_all(choices.as_bytes()));
         match (written, child.stdout.take()) {
@@ -895,13 +898,14 @@ impl Session {
 
     /// What the menu printed, or that it was closed.
     fn menu_choice(&mut self) -> Input {
-        let mut buffer = [0; 64];
+        let mut buffer = [0; 256];
         let read = self.menu.as_mut().map(|(_, out)| out.read(&mut buffer));
         let len = read.and_then(Result::ok).unwrap_or(0);
         self.close_menu();
+        let words = self.words();
         match String::from_utf8_lossy(&buffer[..len]).trim() {
-            CANCEL => Input::Cancel,
-            NOW => Input::Now,
+            chosen if chosen == words.cancel_logout() => Input::Cancel,
+            chosen if chosen == words.log_out_anyway() => Input::Now,
             _ => Input::MenuClosed,
         }
     }

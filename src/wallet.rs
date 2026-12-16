@@ -27,6 +27,7 @@ use crate::{
     bus::{Bus, SecretService},
     files::{self, Files, log},
     sys,
+    words::{Finding, Language},
 };
 
 /// How long the handoff may take.
@@ -70,21 +71,17 @@ impl Problem {
         }
     }
 
-    fn text(self) -> &'static str {
+    /// What the warning says it is.
+    fn finding(self) -> Finding {
         match self {
-            Problem::NoLogin => "The login screen did not unlock KWallet.",
-            Problem::NotRunning => "KWallet is not running.",
-            Problem::Other => "Another program, such as GNOME Keyring, is used instead of KWallet.",
-            Problem::Closed => "The wallet is closed.",
-            Problem::Unknown => "KWallet did not answer.",
+            Problem::NoLogin => Finding::WalletNoLogin,
+            Problem::NotRunning => Finding::WalletNotRunning,
+            Problem::Other => Finding::WalletOther,
+            Problem::Closed => Finding::WalletClosed,
+            Problem::Unknown => Finding::WalletUnknown,
         }
     }
 }
-
-const TITLE: &str = "Saved passwords may not be available";
-const ADVICE: &str = "Do not start browsers or similar programs whose passwords are in KWallet: \
-                      they could lose them, and their cookies. If KWallet asks for your password, \
-                      do not cancel.";
 
 /// `kwallet-pam`'s program for the handoff.
 fn program() -> PathBuf {
@@ -208,8 +205,9 @@ pub fn warn() -> Result<(), String> {
     };
     let problem = Problem::ALL.into_iter().find(|p| p.name() == text);
     let problem = problem.unwrap_or(Problem::Unknown);
-    let body = format!("{} {ADVICE}", problem.text());
-    match Bus::notify_within(files.dir(), TITLE, &body, NOTIFY) {
+    let words = Language::current();
+    let body = words.join(&[words.finding(problem.finding()), words.wallet_advice()]);
+    match Bus::notify_within(files.dir(), words.wallet_title(), &body, NOTIFY) {
         Ok(()) => {
             let _ = fs::remove_file(path);
         }
@@ -226,7 +224,9 @@ mod tests {
     #[test]
     fn every_problem_has_a_name_of_its_own() {
         for (i, problem) in Problem::ALL.into_iter().enumerate() {
-            assert!(!problem.text().is_empty());
+            for words in [Language::English, Language::Japanese] {
+                assert!(!words.finding(problem.finding()).is_empty());
+            }
             let same = |p: &Problem| p.name() == problem.name();
             assert_eq!(Problem::ALL.iter().position(same), Some(i));
         }

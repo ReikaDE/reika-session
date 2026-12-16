@@ -28,6 +28,7 @@ mod wayland;
 // The same file as in reika-comp, which uses the other half.
 #[cfg_attr(not(test), allow(dead_code))]
 mod wire;
+mod words;
 
 use std::ffi::OsString;
 

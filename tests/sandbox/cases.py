@@ -232,10 +232,11 @@ def case_cancel_and_menu():
     wait("the request", lambda: text("asked") == "16 1\n")
     say([OPEN, "1", "0", "Save?"])
     time.sleep(0.1)
-    for answer, left in (("Keep waiting", True), ("", True), ("Cancel the logout", False)):
+    # In the login's language, Japanese.
+    for answer, left in (("このまま待つ", True), ("", True), ("ログアウトを取り消す", False)):
         assert "menu" in command("logout").stdout
         wait("the menu", lambda: text("menu-pid"))
-        assert text("menu-choices") == "Keep waiting\nCancel the logout\nLog out anyway\n"
+        assert text("menu-choices") == "このまま待つ\nログアウトを取り消す\nそれでもログアウトする\n"
         assert text("menu-display") == "wayland-test\n"
         (TMP / "menu-pid").unlink()
         (TMP / "menu-new").write_text(answer + "\n")
@@ -324,10 +325,10 @@ def case_restart_and_shut_down():
     assert not text("logind")
 
 
-def power_menu(*answers):
-    """Runs the bar's power menu with these answers, and returns what each
-    menu showed."""
-    process = subprocess.Popen([SESSION, "power"], env=LOGIN, stdin=subprocess.DEVNULL)
+def power_menu(*answers, lang="en_US.UTF-8"):
+    """Runs the bar's power menu with these answers, in this language, and
+    returns what each menu showed."""
+    process = subprocess.Popen([SESSION, "power"], env={**LOGIN, "LANG": lang}, stdin=subprocess.DEVNULL)
     shown = []
     for answer in answers:
         wait("the menu", lambda: text("menu-pid"))
@@ -348,6 +349,9 @@ def case_power_menu():
     first = "Log out\nSuspend\nRestart\nShut down\n"
     assert power_menu("") == [first], "closed"
     assert power_menu("Shut down", "No") == [first, "Yes, shut down\nNo\n"]
+    japanese = "ログアウト\nスリープ\n再起動\nシャットダウン\n"
+    shown = power_menu("シャットダウン", "いいえ", lang="ja_JP.UTF-8")
+    assert shown == [japanese, "はい、シャットダウンします\nいいえ\n"], shown
     power_menu("Restart", "")
     power_menu("Log out", "No")
     assert not text("asked") and not text("logind")
@@ -1369,8 +1373,8 @@ def case_portal_choices():
 
 
 def keyring(*program, **more):
-    """Starts a program by `reika-session keyring`."""
-    env = {**LOGIN, "REIKA_SESSION_PROMPT_SECONDS": "2", **more}
+    """Starts a program by `reika-session keyring`, in English unless asked."""
+    env = {**LOGIN, "LANG": "en_US.UTF-8", "REIKA_SESSION_PROMPT_SECONDS": "2", **more}
     return subprocess.run([SESSION, "keyring", "--", *program], env=env, cwd="/tmp", capture_output=True, text=True, timeout=30)
 
 
@@ -1440,6 +1444,11 @@ def case_keyring():
         (TMP / "notifications").unlink(missing_ok=True)
         assert keyring().returncode == 126
         assert "cannot check" in text("notifications")
+        # In the user's language: Japanese, a sentence's own full stop.
+        (TMP / "notifications").unlink(missing_ok=True)
+        japanese = keyring(LANG="ja_JP.UTF-8")
+        assert japanese.stderr.startswith("reika-session: プログラムを起動しませんでした。"), japanese
+        assert text("notifications").startswith("プログラムを起動しませんでした|"), text("notifications")
         no_bus = keyring(*program, X="1", XDG_RUNTIME_DIR="/tmp")
         assert no_bus.returncode == 126, no_bus
         spring_the_trap()
