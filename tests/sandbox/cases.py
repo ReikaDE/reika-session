@@ -1457,6 +1457,88 @@ def case_keyring():
         notes.wait()
 
 
+def case_keyring_kwallet():
+    """With KWallet, a listed program starts only with
+    --password-store=kwallet6 in place of any other store, after the wallet
+    is open; one not known to take the option does not start."""
+    spring_the_trap()
+    notes = subprocess.Popen(["/usr/bin/python3", "-I", "/sandbox/fake_service.py", "notifications"])
+    owner = "busctl --user call org.freedesktop.DBus /org/freedesktop/DBus org.freedesktop.DBus NameHasOwner s"
+    wait("notifications", lambda: "true" in run(*owner.split(), "org.freedesktop.Notifications").stdout)
+    programs = TMP / "programs"
+    programs.write_text("test-chromium\ntest-electron --password-store=gnome-libsecret\n")
+    own = pathlib.Path.home() / ".config/reika/keyring-programs"
+    own.parent.mkdir(parents=True, exist_ok=True)
+    own.write_text("own-electron --password-store=gnome-libsecret\nown-tool --x\n")
+    for name in ("test-chromium", "test-electron", "own-electron", "own-tool"):
+        path = TMP / name
+        path.write_text("#!/usr/bin/python3 -I\nimport sys\nopen('/tmp/p', 'w').write(repr(sys.argv[1:]))\n")
+        path.chmod(0o755)
+    # Service, open, no wallet, the prompt's answer, the program and its
+    # words; what it gets (None: not started), what it says, what is asked.
+    kwallet6 = "--password-store=kwallet6"
+    libsecret = "--password-store=gnome-libsecret"
+    situations = [
+        ("ksecretd", True, False, None, "test-chromium", ["%U"], [kwallet6, "%U"], "", ""),
+        ("ksecretd", True, False, None, "test-electron", [libsecret, "a b"], [kwallet6, "a b"], "", ""),
+        ("ksecretd", True, False, None, "own-electron", [libsecret, "--", libsecret], [kwallet6, "--", libsecret], "", ""),
+        ("ksecretd", True, False, None, "own-tool", ["--x"], None, "does not know how", ""),
+        ("ksecretd", False, False, "unlock", "test-electron", [libsecret], [kwallet6], "", "Prompt\n"),
+        ("ksecretd", False, False, "cancel", "test-electron", [libsecret], None, "wallet is closed", "Prompt\n"),
+        ("ksecretd", False, False, "end", "test-electron", [libsecret], None, "not running", "Prompt\n"),
+        ("ksecretd", False, False, None, "test-electron", [libsecret], None, "after opening the wallet", "Prompt\nDismiss\n"),
+        ("ksecretd", True, True, None, "test-electron", [libsecret], None, "no wallet yet", ""),
+        # The not-known one is refused before any prompt.
+        ("ksecretd", False, False, "unlock", "own-tool", ["--x"], None, "does not know how", ""),
+        # GNOME Keyring: as the list says.
+        ("gnome-keyring-daemon", True, False, None, "test-electron", [libsecret], [libsecret], "", ""),
+        ("gnome-keyring-daemon", True, False, None, "own-tool", ["--x"], ["--x"], "", ""),
+    ]
+    try:
+        for daemon, is_open, none, prompt, name, words, gets, says, asked in situations:
+            what = (daemon, is_open, none, prompt, name)
+            for file in ("wallet-open", "wallet-none", "prompt-answer", "prompts", "p", "notifications"):
+                (TMP / file).unlink(missing_ok=True)
+            if is_open:
+                (TMP / "wallet-open").touch()
+            if none:
+                (TMP / "wallet-none").touch()
+            if prompt:
+                (TMP / "prompt-answer").write_text(prompt)
+            service = secrets("secrets", daemon)
+            try:
+                done = keyring(str(TMP / name), *words, REIKA_SESSION_KEYRING_PROGRAMS=str(programs))
+            finally:
+                service.kill()
+                service.wait()
+            assert done.returncode == (126 if gets is None else 0), (what, done)
+            if gets is None:
+                assert not (TMP / "p").exists(), what
+                assert says in done.stderr, (what, done)
+                assert text("notifications").startswith(f"{name} was not started|"), (what, text("notifications"))
+            else:
+                assert text("p") == repr(gets), (what, text("p"))
+                assert not done.stderr and not text("notifications"), (what, done)
+            assert text("prompts") == asked, (what, text("prompts"))
+            wait("no Secret Service", lambda: "false" in run(*owner.split(), "org.freedesktop.secrets").stdout)
+            assert not (TMP / "trap").exists(), what
+        # In Japanese.
+        (TMP / "wallet-open").touch()
+        service = secrets("secrets", "ksecretd")
+        try:
+            japanese = keyring(str(TMP / "own-tool"), LANG="ja_JP.UTF-8", REIKA_SESSION_KEYRING_PROGRAMS=str(programs))
+        finally:
+            service.kill()
+            service.wait()
+        assert "KWallet で起動する方法を知りません" in japanese.stderr, japanese
+        spring_the_trap()
+    finally:
+        own.unlink(missing_ok=True)
+        programs.unlink(missing_ok=True)
+        notes.kill()
+        notes.wait()
+
+
 def case_keyring_entries():
     """Menu entries and links go through it, only in the session. Also
     those that are installed here, as GLib finds them."""
@@ -1804,17 +1886,21 @@ def case_keyring_autostart():
                 ("open", None, ["late", "opt", "plain", "web"], ""),
                 ("locked", "unlock", ["late", "opt", "plain", "web"], ""),
                 ("locked", "cancel", ["plain"], "is locked"),
+                # KWallet: an autostart entry cannot be given kwallet6.
+                ("kwallet", None, ["plain"], "start it from the menu"),
             ]
-            for crash, (keyring, answer, starts, says) in zip((False, False, False, True), situations, strict=True):
+            crashes = (False, False, False, True, False)
+            for crash, (keyring, answer, starts, says) in zip(crashes, situations, strict=True):
                 what = (keyring, answer)
                 reset()
                 for name in ("wallet-open", "prompt-answer", "prompts", "notifications", "started"):
                     (TMP / name).unlink(missing_ok=True)
-                if keyring == "open":
+                if keyring in ("open", "kwallet"):
                     (TMP / "wallet-open").touch()
                 if answer:
                     (TMP / "prompt-answer").write_text(answer)
-                service = secrets("secrets", "gnome-keyring-daemon") if keyring else None
+                daemon = "ksecretd" if keyring == "kwallet" else "gnome-keyring-daemon"
+                service = secrets("secrets", daemon) if keyring else None
                 # systemd has no unit for it yet.
                 units.entry("late", "", "test-browser")
                 assert "app-late@" not in systemctl("list-unit-files", "app-*")

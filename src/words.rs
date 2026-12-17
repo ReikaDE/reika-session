@@ -14,20 +14,24 @@ pub enum Language {
 /// What a keyring or wallet check found, for the words about it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Finding {
-    /// GNOME Keyring's: not running, KWallet's, another program's, none
-    /// made yet, locked.
+    /// GNOME Keyring's: not running, another program's, none made yet,
+    /// locked.
     KeyringNotRunning,
-    KeyringKWallet,
     KeyringOther,
     KeyringMissing,
     KeyringLocked,
     /// KWallet's: the login did not unlock it, not running, another
-    /// program's, closed, no answer.
+    /// program's, closed, no answer, none made yet.
     WalletNoLogin,
     WalletNotRunning,
     WalletOther,
     WalletClosed,
     WalletUnknown,
+    WalletMissing,
+    /// With KWallet: an autostart entry, which cannot be given
+    /// `--password-store=kwallet6`; a program not known to take it.
+    AutostartKWallet,
+    KWalletUnknownProgram,
 }
 
 impl Language {
@@ -98,10 +102,6 @@ impl Language {
             Finding::KeyringNotRunning => {
                 self.pick("GNOME Keyring is not running.", "GNOME Keyring が動作していません。")
             }
-            Finding::KeyringKWallet => self.pick(
-                "Passwords are kept in KWallet here, which Reika cannot check yet.",
-                "このシステムではパスワードを KWallet に保存していますが、Reika はまだ KWallet を確認できません。",
-            ),
             Finding::KeyringOther => self.pick(
                 "Another program is used instead of GNOME Keyring.",
                 "GNOME Keyring の代わりに別のプログラムが使われています。",
@@ -122,15 +122,33 @@ impl Language {
             ),
             Finding::WalletClosed => self.pick("The wallet is closed.", "ウォレットが閉じています。"),
             Finding::WalletUnknown => self.pick("KWallet did not answer.", "KWallet から応答がありませんでした。"),
+            Finding::WalletMissing => self.pick(
+                "There is no wallet yet. Make one in Plasma first.",
+                "ウォレットがまだありません。先に Plasma で作成してください。",
+            ),
+            Finding::AutostartKWallet => self.pick(
+                "Passwords are kept in KWallet here: in Reika, start it from the menu.",
+                "このシステムではパスワードを KWallet に保存しています。Reika ではメニューから起動してください。",
+            ),
+            Finding::KWalletUnknownProgram => self.pick(
+                "Passwords are kept in KWallet here, and Reika does not know how to start this program with it.",
+                "このシステムではパスワードを KWallet に保存していますが、Reika はこのプログラムを KWallet で起動する方法を知りません。",
+            ),
         }
     }
 
-    /// After the time is over, GNOME Keyring's prompt stays until it is answered.
-    pub fn keyring_prompt_stays(self) -> &'static str {
-        self.pick(
-            "Its password prompt may still be open: after unlocking, start the program again.",
-            "パスワードの入力画面がまだ開いているかもしれません。ロックを解除してから、もう一度プログラムを起動してください。",
-        )
+    /// After the time is over, the prompt may stay until it is answered.
+    pub fn keyring_prompt_stays(self, store: crate::bus::Store) -> &'static str {
+        match store {
+            crate::bus::Store::GnomeKeyring => self.pick(
+                "Its password prompt may still be open: after unlocking, start the program again.",
+                "パスワードの入力画面がまだ開いているかもしれません。ロックを解除してから、もう一度プログラムを起動してください。",
+            ),
+            crate::bus::Store::KWallet => self.pick(
+                "Its password prompt may still be open: after opening the wallet, start the program again.",
+                "パスワードの入力画面がまだ開いているかもしれません。ウォレットを開いてから、もう一度プログラムを起動してください。",
+            ),
+        }
     }
 
     pub fn keyring_advice(self) -> &'static str {

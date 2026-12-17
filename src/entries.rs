@@ -225,9 +225,19 @@ fn in_home(name: &str, below: &str) -> Option<PathBuf> {
 
 /// The listed programs: Reika's, and the user's own.
 pub fn programs() -> Result<Programs, String> {
-    let mut programs = Programs::new();
     let own = in_home("XDG_CONFIG_HOME", ".config").map(|d| d.join("reika/keyring-programs"));
-    for path in [Some(list_file()), own].into_iter().flatten() {
+    read_lists([Some(list_file()), own].into_iter().flatten())
+}
+
+/// Reika's list alone. Every program in it is a browser or an Electron
+/// program, and takes Chromium's `--password-store`.
+pub fn reika_programs() -> Result<Programs, String> {
+    read_lists([list_file()])
+}
+
+fn read_lists(paths: impl IntoIterator<Item = PathBuf>) -> Result<Programs, String> {
+    let mut programs = Programs::new();
+    for path in paths {
         match fs::read_to_string(&path) {
             Ok(text) => read_programs(&text, &mut programs),
             Err(e) if e.kind() == io::ErrorKind::NotFound => {}

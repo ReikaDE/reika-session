@@ -128,14 +128,23 @@ while locked start their programs without this.
 A browser that starts without its key makes a new one, and **can lose its
 cookies and passwords for good.** So in Reika, menu entries and links of the
 programs in `/usr/share/reika/keyring/programs` go through `reika-session
-keyring`. It starts them only if GNOME Keyring is running and unlocked. A
-locked one asks for its password, and if you cancel that, the program does
-not start. A notification says why. It never starts a password service.
+keyring`. It starts them only if GNOME Keyring or KWallet is running and
+unlocked. A locked keyring or closed wallet asks for its password, and if
+you cancel that, the program does not start. A notification says why. It
+never starts a password service.
 
 - Add programs in `~/.config/reika/keyring-programs`, in the same form.
   Changes to it, and newly installed programs, count from the next login.
-- **Where KWallet is used, none of them start this way,** as it cannot be
-  checked yet. Do not use a profile in both KDE and Reika.
+- **Where KWallet is used** (beside KDE), each program is started with
+  `--password-store=kwallet6` in place of any other store, which is where
+  Plasma's browsers and Electron programs keep their key. That is only done
+  for programs known to take the option: Reika's list, and yours with a
+  `--password-store` option; others, Flatpaks, and autostart entries do not
+  start. **A profile that you also use in KDE needs the option in every
+  start,** also from a terminal: for Edge, put it in
+  `~/.config/microsoft-edge-stable-flags.conf`, which counts in both
+  desktops. Back up the profile and the wallet before its first start in
+  Reika.
 - **Not checked:** your own menu entries (`~/.local/share/applications`,
   such as a browser's web apps; the session's log names those that start a
   listed program), autostart, terminals, programs that start one directly,

@@ -66,23 +66,40 @@ fn secrets_error(error: dbus::Error) -> String {
     format!("looking at the Secret Service: {}", error.name().unwrap_or("?"))
 }
 
-/// GNOME Keyring, or what is there instead.
+/// Which program keeps the passwords.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Store {
+    GnomeKeyring,
+    KWallet,
+}
+
+impl Store {
+    /// For the log.
+    pub fn name(self) -> &'static str {
+        match self {
+            Store::GnomeKeyring => "keyring",
+            Store::KWallet => "wallet",
+        }
+    }
+}
+
+/// GNOME Keyring or KWallet, or what is there instead.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Keyring {
-    Open,
+    Open(Store),
     Locked(Locked),
-    /// It has no default keyring.
-    Missing,
+    /// It has no default keyring or wallet.
+    Missing(Store),
     NotRunning,
-    KWallet,
     Other,
 }
 
-/// A locked keyring, and the connection that has it.
+/// A locked keyring or closed wallet, and the connection that has it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Locked {
     owner: String,
     path: dbus::Path<'static>,
+    pub store: Store,
 }
 
 /// What `Bus::unlock` says when the time is over.
@@ -331,17 +348,19 @@ impl Bus {
         })
     }
 
-    /// Whether GNOME Keyring can be used now.
+    /// Whether GNOME Keyring or KWallet can be used now.
     pub fn keyring(&self) -> Result<Keyring, String> {
-        Ok(match self.secrets_owner()? {
-            None => Keyring::NotRunning,
-            Some((_, name)) if name == "ksecretd" => Keyring::KWallet,
-            Some((owner, name)) if name == "gnome-keyring-daemon" => match self.default_collection(&owner)? {
-                None => Keyring::Missing,
-                Some((_, false)) => Keyring::Open,
-                Some((path, true)) => Keyring::Locked(Locked { owner, path }),
-            },
-            Some(_) => Keyring::Other,
+        let store = match self.secrets_owner()? {
+            None => return Ok(Keyring::NotRunning),
+            Some((owner, name)) if name == "gnome-keyring-daemon" => (owner, Store::GnomeKeyring),
+            Some((owner, name)) if name == "ksecretd" => (owner, Store::KWallet),
+            Some(_) => return Ok(Keyring::Other),
+        };
+        let (owner, store) = store;
+        Ok(match self.default_collection(&owner)? {
+            None => Keyring::Missing(store),
+            Some((_, false)) => Keyring::Open(store),
+            Some((path, true)) => Keyring::Locked(Locked { owner, path, store }),
         })
     }
 
@@ -380,7 +399,7 @@ impl Bus {
                 Ok(_) if done.load(Ordering::Relaxed) => Ok(()),
                 Ok(_) if Instant::now() >= end => {
                     // GNOME Keyring cannot close its window: it stays
-                    // until it is answered.
+                    // until it is answered. KWallet's may too.
                     let _ = shown.method_call::<(), _, _, _>(PROMPT, "Dismiss", ());
                     Err(NO_ANSWER.into())
                 }
