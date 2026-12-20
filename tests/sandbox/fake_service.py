@@ -13,7 +13,9 @@ secrets         A Secret Service. Its wallet is open while /tmp/wallet-open
                 Otherwise, it is never answered. It writes what is asked of
                 it to /tmp/prompts.
 silent          One that does not answer.
-notifications   Writes notifications to /tmp/notifications."""
+notifications   Writes notifications to /tmp/notifications.
+chooser         A portal backend that writes the programs it is to offer
+                for a link to /tmp/choices, and chooses none."""
 
 import os
 import sys
@@ -46,6 +48,13 @@ XML = """<node>
   <method name="Prompt"><arg type="s" direction="in"/></method>
   <method name="Dismiss"/>
   <signal name="Completed"><arg type="b"/><arg type="v"/></signal>
+</interface>
+<interface name="org.freedesktop.impl.portal.AppChooser">
+  <method name="ChooseApplication">
+    <arg type="o" direction="in"/><arg type="s" direction="in"/><arg type="s" direction="in"/>
+    <arg type="as" direction="in"/><arg type="a{sv}" direction="in"/>
+    <arg type="u" direction="out"/><arg type="a{sv}" direction="out"/>
+  </method>
 </interface>
 </node>"""
 WALLET = "/org/freedesktop/secrets/collection/kdewallet"
@@ -94,6 +103,11 @@ def call(_connection, _sender, _path, _interface, method, arguments, invocation)
         with open("/tmp/notifications", "a") as f:
             f.write(f"{title}|{body}\n")
         invocation.return_value(GLib.Variant("(u)", (1,)))
+    elif method == "ChooseApplication":
+        with open("/tmp/choices.new", "w") as f:
+            f.write("\n".join(arguments.unpack()[3]))
+        os.rename("/tmp/choices.new", "/tmp/choices")
+        invocation.return_value(GLib.Variant("(ua{sv})", (1, {})))
     else:
         invocation.return_value(None)
 
@@ -107,6 +121,9 @@ bus = Gio.bus_get_sync(Gio.BusType.SESSION)
 if kind == "notifications":
     bus.register_object("/org/freedesktop/Notifications", info.interfaces[2], call, None, None)
     name = "org.freedesktop.Notifications"
+elif kind == "chooser":
+    bus.register_object("/org/freedesktop/portal/desktop", info.interfaces[4], call, None, None)
+    name = "org.freedesktop.impl.portal.desktop.test"
 else:
     bus.register_object("/org/freedesktop/secrets", info.interfaces[0], call, None, None)
     bus.register_object(WALLET, info.interfaces[1], None, get, None)

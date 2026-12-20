@@ -6,10 +6,10 @@
 //!
 //! They are copies in a folder of the session, which comes first in
 //! `XDG_DATA_DIRS`. So nothing is changed for other desktops, and nothing
-//! is written to the user's folders. **The user's own entries win, and are
-//! not checked;** the log names those. Autostart entries have a check of
-//! their own (`autostart`). Terminals, and other programs that start one
-//! directly, are not checked.
+//! is written to the user's folders. An index beside them says what they
+//! open. **The user's own entries win, and are not checked;** the log names
+//! those. Autostart entries have a check of their own (`autostart`).
+//! Terminals, and other programs that start one directly, are not checked.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -161,8 +161,46 @@ fn list(dir: &Path, prefix: &str, depth: u32, found: &mut Vec<(String, PathBuf)>
     }
 }
 
-/// Writes the changed entries of `dirs` to `to`. Returns how many there
-/// are.
+/// The index of what the `copied` entries open: the lines of the folders'
+/// own that name one. GLib does not look in a later folder's for an entry
+/// that an earlier one has, so without it they would open nothing. Each line
+/// is whole, as no other program's place in it may change. `from` is the
+/// folder that each entry counts in.
+fn index(dirs: &[&Path], from: &BTreeMap<String, &Path>, copied: &BTreeSet<String>) -> String {
+    let mut types = BTreeMap::<String, Vec<String>>::new();
+    for dir in dirs {
+        let Ok(bytes) = fs::read(dir.join("applications/mimeinfo.cache")) else {
+            continue;
+        };
+        for line in String::from_utf8_lossy(&bytes).lines() {
+            let Some((kind, entries)) = line.split_once('=') else {
+                continue;
+            };
+            let all = types.entry(kind.trim().into()).or_default();
+            for entry in entries.split(';').map(str::trim) {
+                let here = entry
+                    .strip_suffix(".desktop")
+                    .is_some_and(|id| from.get(id) == Some(dir));
+                if here && !all.iter().any(|e| e == entry) {
+                    all.push(entry.into());
+                }
+            }
+        }
+    }
+    let mut text = String::from("[MIME Cache]\n");
+    for (kind, entries) in types {
+        if entries
+            .iter()
+            .any(|e| copied.contains(e.trim_end_matches(".desktop")))
+        {
+            text.push_str(&format!("{kind}={};\n", entries.join(";")));
+        }
+    }
+    text
+}
+
+/// Writes the changed entries of `dirs` to `to`, and their index. Returns
+/// how many there are.
 fn write(
     to: &Path,
     user: Option<&Path>,
@@ -172,7 +210,7 @@ fn write(
 ) -> io::Result<usize> {
     let to = to.join("applications");
     fs::create_dir_all(&to)?;
-    let (mut seen, mut count) = (BTreeSet::new(), 0);
+    let (mut from, mut copied) = (BTreeMap::new(), BTreeSet::new());
     for (is_user, dir) in user
         .map(|d| (true, d))
         .into_iter()
@@ -182,9 +220,10 @@ fn write(
         list(&dir.join("applications"), "", 4, &mut found);
         for (id, path) in found {
             // Only the first one with an ID counts.
-            if !seen.insert(id.clone()) {
+            if from.contains_key(&id) {
                 continue;
             }
+            from.insert(id.clone(), dir);
             let Ok(bytes) = fs::read(&path) else { continue };
             let text = String::from_utf8_lossy(&bytes);
             let Some((changed, clear)) = change(&id, &text, programs, this) else {
@@ -198,10 +237,11 @@ fn write(
                 log(&format!("a command that is not clear is not started: {id}"));
             }
             fs::write(to.join(format!("{id}.desktop")), changed)?;
-            count += 1;
+            copied.insert(id);
         }
     }
-    Ok(count)
+    fs::write(to.join("mimeinfo.cache"), index(dirs, &from, &copied))?;
+    Ok(copied.len())
 }
 
 /// This program's path, if it can be written in a command as it is.
@@ -423,9 +463,48 @@ mod tests {
             .map(|f| f.unwrap().file_name().into_string().unwrap())
             .collect();
         names.sort();
-        assert_eq!(names, ["first.desktop", "vendor-below.desktop"]);
+        assert_eq!(names, ["first.desktop", "mimeinfo.cache", "vendor-below.desktop"]);
         let first = fs::read_to_string(at("to/applications/first.desktop")).unwrap();
         assert!(first.ends_with("Exec=/r keyring -- browser --first\n"), "{first}");
+    }
+
+    /// Only for the types of copied entries, with all others in their place,
+    /// and not from a folder whose entry does not count.
+    #[test]
+    fn the_index_keeps_every_place() {
+        let dir = tempfile::tempdir().unwrap();
+        let add = |path: &str, text: &str| {
+            let path = dir.path().join(path);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, text).unwrap();
+        };
+        for (path, exec) in [
+            ("user/applications/mine.desktop", "browser"),
+            ("a/applications/first.desktop", "browser"),
+            ("a/applications/viewer.desktop", "viewer"),
+            ("b/applications/first.desktop", "browser"),
+            ("b/applications/mine.desktop", "browser"),
+            ("b/applications/second.desktop", "browser"),
+        ] {
+            add(path, &format!("[Desktop Entry]\nExec={exec}\n"));
+        }
+        add(
+            "a/applications/mimeinfo.cache",
+            "[MIME Cache]\ntext/html=viewer.desktop;first.desktop;\nimage/png=viewer.desktop;\n",
+        );
+        add(
+            "b/applications/mimeinfo.cache",
+            "[MIME Cache]\ntext/html=mine.desktop;second.desktop;first.desktop\n\
+             text/xml=first.desktop;\nimage/gif=gone.desktop;second.desktop;\n",
+        );
+        let at = |name: &str| dir.path().join(name);
+        let (a, b) = (at("a"), at("b"));
+        write(&at("to"), Some(&at("user")), &[&a, &b], &programs(), "/r").unwrap();
+        assert_eq!(
+            fs::read_to_string(at("to/applications/mimeinfo.cache")).unwrap(),
+            "[MIME Cache]\nimage/gif=second.desktop;\n\
+             text/html=viewer.desktop;first.desktop;second.desktop;\n"
+        );
     }
 
     /// Only Electron programs get an option (see the file).

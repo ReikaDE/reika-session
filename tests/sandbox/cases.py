@@ -1625,6 +1625,100 @@ def case_keyring_entries():
     return f"ok (also checked: {' '.join(real) or 'none'})"
 
 
+def case_keyring_links():
+    """What the changed entries open stays the same without a default: for
+    GLib, with the installed ones, and for the real portal's choices."""
+    share = TMP / "share/applications"
+    share.mkdir(parents=True)
+    for name in ("another", "browser", "last"):
+        program = "test-browser" if name == "browser" else "true"
+        (share / f"{name}.desktop").write_text(
+            f"[Desktop Entry]\nType=Application\nName=Test\nExec={program} %u\nMimeType=x-scheme-handler/reika-test;\n"
+        )
+    browser = TMP / "test-browser"
+    browser.write_text("#!/bin/sh\n")
+    browser.chmod(0o755)
+    (share / "browser.desktop").write_text((share / "browser.desktop").read_text().replace("test-browser", str(browser)))
+    ours = "x-scheme-handler/reika-test"
+    (share / "mimeinfo.cache").write_text(f"[MIME Cache]\n{ours}=last.desktop;browser.desktop;another.desktop;\n")
+    programs = TMP / "programs"
+    listed = pathlib.Path("/data/keyring/programs").read_text()
+    programs.write_text(f"{listed}\ntest-browser\n")
+    dirs = "/tmp/share:/usr/share"
+    look = (
+        "import sys; from gi.repository import Gio\n"
+        "for kind in sys.argv[1:]:\n"
+        "    default = Gio.AppInfo.get_default_for_type(kind, False)\n"
+        "    print(kind, default and default.get_id(), *(a.get_id() for a in Gio.AppInfo.get_all_for_type(kind)))\n"
+    )
+    reset()
+    process = start({**LOGIN, "XDG_DATA_DIRS": dirs, "REIKA_SESSION_KEYRING_PROGRAMS": str(programs)})
+    try:
+        now = environment()
+        index = (RUNTIME / "reika-data/applications/mimeinfo.cache").read_text()
+        kinds = [line.split("=")[0] for line in index.splitlines()[1:]]
+        assert ours in kinds, index
+
+        def handlers(data):
+            env = {**LOGIN, **now, "XDG_DATA_DIRS": data}
+            return run("/usr/bin/python3", "-Ic", look, *kinds, env=env).stdout.splitlines()
+
+        found = handlers(now["XDG_DATA_DIRS"])
+        assert f"{ours} last.desktop last.desktop browser.desktop another.desktop" in found, found
+        assert found == handlers(dirs), (found, handlers(dirs))
+        portal = portal_choices_for("reika-test:x", {**LOGIN, **now})
+        assert portal is None or portal == ["another", "browser", "last"], portal
+    finally:
+        command("logout", "--now")
+        process.wait(30)
+        shutil.rmtree(TMP / "share")
+    return f"ok ({len(kinds)} types{', without the portal' if portal is None else ''})"
+
+
+def portal_choices_for(uri, env):
+    """The programs that the real portal offers for a link."""
+    portal = "/usr/lib/xdg-desktop-portal"
+    if not os.path.exists(portal):
+        return None
+    folder = TMP / "portals"
+    folder.mkdir()
+    (folder / "test.portal").write_text(
+        "[portal]\nDBusName=org.freedesktop.impl.portal.desktop.test\nInterfaces=org.freedesktop.impl.portal.AppChooser;\n"
+    )
+    (folder / "portals.conf").write_text("[preferred]\ndefault=test\n")
+    (TMP / "choices").unlink(missing_ok=True)
+    chooser = subprocess.Popen(["/usr/bin/python3", "-I", "/sandbox/fake_service.py", "chooser"])
+    log = open(TMP / "portal.log", "w")
+    process = subprocess.Popen(
+        [portal, "-v", "-r"], env={**env, "XDG_DESKTOP_PORTAL_DIR": str(folder)}, stdout=log, stderr=log
+    )
+    try:
+        owner = "busctl --user call org.freedesktop.DBus /org/freedesktop/DBus org.freedesktop.DBus NameHasOwner s"
+        for name in ("org.freedesktop.impl.portal.desktop.test", "org.freedesktop.portal.Desktop"):
+            wait(name, lambda: "true" in run(*owner.split(), name).stdout, 30)
+        ask = (
+            "import sys; from gi.repository import Gio, GLib\n"
+            "bus = Gio.bus_get_sync(Gio.BusType.SESSION)\n"
+            "args = GLib.Variant('(ssa{sv})', ('', sys.argv[1], {}))\n"
+            "name, path = 'org.freedesktop.portal.Desktop', '/org/freedesktop/portal/desktop'\n"
+            "bus.call_sync(name, path, 'org.freedesktop.portal.OpenURI', 'OpenURI', args, None, 0, 20000)\n"
+            # The portal forgets a request when its program leaves the bus.
+            "GLib.timeout_add(3000, sys.exit); GLib.MainLoop().run()\n"
+        )
+        run("/usr/bin/python3", "-Ic", ask, uri)
+        wait("the portal's choices", lambda: (TMP / "choices").exists())
+        return sorted(text("choices").split())
+    except Exception:
+        print((TMP / "portal.log").read_text()[-3000:])
+        raise
+    finally:
+        for p in (process, chooser):
+            p.kill()
+            p.wait()
+        log.close()
+        shutil.rmtree(folder)
+
+
 def case_missing_programs():
     """Without any of them, the session starts, and no unit has failed."""
     with RealUnits(bridges=False, mako=False):
