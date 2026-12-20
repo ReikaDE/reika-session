@@ -9,7 +9,7 @@
 use std::{os::fd::AsRawFd, time::Duration};
 
 use wayland_client::{
-    Connection, Dispatch, EventQueue, QueueHandle,
+    Connection, Dispatch, EventQueue, Proxy, QueueHandle,
     backend::ReadEventsGuard,
     delegate_noop,
     globals::{GlobalListContents, registry_queue_init},
@@ -29,6 +29,10 @@ use wayland_protocols_wlr::output_power_management::v1::client::{
 };
 
 use crate::{files::log, policy::Stage};
+
+/// `wl_output`'s version: `release` came with version 3. Older ones have no
+/// request to let go of one.
+const OUTPUT: u32 = 3;
 
 pub struct Wayland {
     connection: Connection,
@@ -69,7 +73,12 @@ impl Wayland {
         let outputs = globals.contents().with_list(|list| {
             let outputs = list.iter().filter(|g| g.interface == "wl_output");
             outputs
-                .map(|g| (g.name, globals.registry().bind(g.name, 1, &qh, ())))
+                .map(|g| {
+                    (
+                        g.name,
+                        globals.registry().bind(g.name, g.version.min(OUTPUT), &qh, ()),
+                    )
+                })
                 .collect()
         });
         let state = State {
@@ -177,12 +186,17 @@ impl Dispatch<WlRegistry, GlobalListContents> for State {
         qh: &QueueHandle<State>,
     ) {
         match event {
-            wl_registry::Event::Global { name, interface, .. } if interface == "wl_output" => {
-                state.outputs.push((name, registry.bind(name, 1, qh, ())));
+            wl_registry::Event::Global {
+                name,
+                interface,
+                version,
+            } if interface == "wl_output" => {
+                let output = registry.bind(name, version.min(OUTPUT), qh, ());
+                state.outputs.push((name, output));
             }
             wl_registry::Event::GlobalRemove { name } => {
                 state.outputs.retain(|(n, output)| {
-                    if *n == name {
+                    if *n == name && output.version() >= OUTPUT {
                         output.release();
                     }
                     *n != name

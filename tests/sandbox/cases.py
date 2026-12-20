@@ -2053,13 +2053,13 @@ EFFECTS = {"Dim", "Undim", "ScreensOff", "ScreensOn", "Lock", "Suspend", "LockAn
            "Restart"}
 
 
-def idle_compositor():
+def idle_compositor(more=""):
     """The real compositor, with its log in /tmp/comp.log, and the
     privilege that reika-session needs to turn the screens off."""
     login = real_compositor()
     (TMP / "real-bin/reika-comp").write_text(
         "#!/bin/sh\necho $$ > /tmp/comp-pid\n"
-        "exec /reika-comp --backend headless --output 1280x720 --no-xwayland 2>>/tmp/comp.log\n"
+        f"exec /reika-comp --backend headless --output 1280x720 --no-xwayland {more} 2>>/tmp/comp.log\n"
     )
     config = TMP / "idle-config/comp"
     config.mkdir(parents=True, exist_ok=True)
@@ -2195,6 +2195,36 @@ def case_idle_order():
         shutil.rmtree(IDLE_OWN, ignore_errors=True)
         shutil.rmtree(SESSION_SETTINGS, ignore_errors=True)
         shutil.rmtree(TMP / "idle-config", ignore_errors=True)
+
+
+def case_idle_unplugged():
+    """The last monitor goes and comes back: the policy stays, and still
+    turns the screens off."""
+    if not pathlib.Path("/reika-comp").exists():
+        return "skipped: no reika-comp"
+    baseline = environment()
+    SESSION_SETTINGS.mkdir(parents=True, exist_ok=True)
+    (SESSION_SETTINGS / "session.toml").write_text('[sleep]\nwhen-idle = "off"\n')
+    script = TMP / "comp-script"
+    script.write_text("wait 5000\nunplug HEADLESS-1\nwait 2000\nplug 1280x720 HEADLESS-1\nwait 600000\n")
+    try:
+        with FakeLogind():
+            process = start(idle_compositor(f"--script {script}"))
+            idle = start_idle("10,11,60,90")
+            wait("the monitor gone", lambda: "output removed" in text("comp.log"), 15)
+            time.sleep(1)
+            assert idle.poll() is None, LOG.read_text()
+            wait("the screens off", lambda: "ScreensOff" in effects() or idle.poll() is not None, 25)
+            assert idle.poll() is None, LOG.read_text()
+            off = 'output power output="HEADLESS-1" on=false'
+            wait("the new monitor off", lambda: off in re.sub(r"\x1b\[[0-9;]*m", "", text("comp.log")))
+            stop_idle(idle)
+            command("logout", "--now")
+            finish(process, baseline)
+    finally:
+        shutil.rmtree(SESSION_SETTINGS, ignore_errors=True)
+        shutil.rmtree(TMP / "idle-config", ignore_errors=True)
+        script.unlink()
 
 
 def holder(path, interface):
