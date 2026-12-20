@@ -10,7 +10,7 @@ repository = "https://github.com/ReikaDE/reika-session"
 [workspace.dependencies]
 # Every crate uses ReikaDE/smithay at the revision in reika-epoch/pins.env.
 # Uncomment when the component needs Smithay; `just check-pins` verifies it.
-# smithay = { git = "https://github.com/ReikaDE/smithay", rev = "2bd50d0e3af9a9ffee84d280a99acc3386541ca7", default-features = false }
+# smithay = { git = "https://github.com/ReikaDE/smithay", rev = "ec353d355a64041de8091780b3ee83157bc5d76a", default-features = false }
 
 [package]
 name = "reika-session"
