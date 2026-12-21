@@ -120,7 +120,22 @@ pub struct Service {
     pub inhibitors: Inhibitors,
 }
 
-fn call(
+/// A connection to the user's bus (in `runtime_dir`) that hears of names
+/// that come and go, and whose messages the caller reads itself.
+pub fn connect(runtime_dir: &Path) -> Result<Connection, dbus::Error> {
+    let address = format!("unix:path={}", runtime_dir.join("bus").display());
+    let mut channel = Channel::open_private(&address)?;
+    channel.register()?;
+    channel.set_watch_enabled(true);
+    let connection: Connection = channel.into();
+    let rule = "type='signal',sender='org.freedesktop.DBus',interface='org.freedesktop.DBus',\
+                member='NameOwnerChanged'";
+    call(&connection, "AddMatch", (rule,))?;
+    Ok(connection)
+}
+
+/// Calls a method of the bus itself.
+pub fn call(
     connection: &Connection,
     method: &str,
     arguments: impl dbus::arg::AppendAll,
@@ -136,15 +151,8 @@ impl Service {
     /// Connects to the user's bus (in `runtime_dir`), and takes the names
     /// that nobody else has.
     pub fn start(runtime_dir: &Path) -> Result<Service, String> {
-        let address = format!("unix:path={}", runtime_dir.join("bus").display());
         let error = |e: dbus::Error| format!("the user's D-Bus: {e}");
-        let mut channel = Channel::open_private(&address).map_err(error)?;
-        channel.register().map_err(error)?;
-        channel.set_watch_enabled(true);
-        let connection: Connection = channel.into();
-        let rule = "type='signal',sender='org.freedesktop.DBus',interface='org.freedesktop.DBus',\
-                    member='NameOwnerChanged'";
-        call(&connection, "AddMatch", (rule,)).map_err(error)?;
+        let connection = connect(runtime_dir).map_err(error)?;
         let mut taken = Vec::new();
         for name in NAMES {
             // 4: do not queue. 1: the name is ours.

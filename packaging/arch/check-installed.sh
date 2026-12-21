@@ -11,7 +11,7 @@ root=${ROOT:-}
 
 for file in usr/bin/reika-session usr/share/wayland-sessions/reika.desktop \
     usr/lib/systemd/user/reika-session.target usr/lib/systemd/user/reika-shell.service \
-    usr/lib/systemd/user/reika-idle.service usr/share/xdg-desktop-portal/reika-portals.conf \
+    usr/lib/systemd/user/reika-tray.service usr/lib/systemd/user/reika-idle.service usr/share/xdg-desktop-portal/reika-portals.conf \
     usr/share/reika/dconf/profile usr/share/reika/comp/config.toml \
     usr/share/licenses/reika-session/GPL-3.0-or-later.txt; do
     [ -e "$root/$file" ] || { echo "missing: /$file" >&2; exit 1; }

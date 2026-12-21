@@ -49,9 +49,10 @@ const GRAPHICAL_PRE: &str = "graphical-session-pre.target";
 const PORTALS: [&str; 2] = ["xdg-desktop-portal*.service", "*-xdg-desktop-portal-*.service"];
 /// What can have failed as the compositor went away. The next login must
 /// not start with that.
-const BRIDGES: [&str; 8] = [
+const BRIDGES: [&str; 9] = [
     "reika-wallet.service",
     "reika-wallet-warning.service",
+    "reika-tray.service",
     "reika-shell.service",
     "reika-shell-gave-up.service",
     "reika-waybar.service",
@@ -59,7 +60,7 @@ const BRIDGES: [&str; 8] = [
     "reika-polkit-agent.service",
     "mako.service",
 ];
-const KDED: &str = "org.kde.kded6";
+pub const KDED: &str = "org.kde.kded6";
 
 /// How long the compositor may take to be ready.
 const READY: Duration = Duration::from_secs(15);

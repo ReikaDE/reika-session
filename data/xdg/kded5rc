@@ -44,6 +44,7 @@ autoload=false
 [Module-donationmessage]
 autoload=false
 
-# Would take the tray's name, which the bar has.
+# The tray's list of icons, which reika-tray.service has. (kded6 waits for
+# its name on the bus all the same, also without the module.)
 [Module-statusnotifierwatcher]
 autoload=false

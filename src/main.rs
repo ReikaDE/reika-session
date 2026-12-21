@@ -23,6 +23,7 @@ mod session;
 mod settings;
 mod shell;
 mod sys;
+mod tray;
 mod wallet;
 mod wayland;
 // The same file as in reika-comp, which uses the other half.
@@ -86,6 +87,7 @@ fn main() {
         ["shell-gave-up"] => shell::gave_up(),
         ["idle"] => std::process::exit(idle::run(None)),
         ["idle", swayidle] => std::process::exit(idle::run(Some(swayidle))),
+        ["tray"] => tray::run(),
         ["dim"] => idle::dim(),
         ["dim", "--undo"] => idle::undim_now(),
         ["keyring", "--autostart", name] => std::process::exit(keyring::autostart(name, false)),

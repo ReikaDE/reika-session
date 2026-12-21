@@ -1,0 +1,27 @@
+# SPDX-FileCopyrightText: 2026 ReikaDE contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+[Unit]
+Description=List of the tray's icons
+PartOf=graphical-session.target
+Requisite=graphical-session.target
+After=graphical-session.target
+# It has the name on the bus when they start, so they only show the icons:
+# the list outlives a crash of the shell, and kded6, which waits for the
+# name with nothing to offer, does not get it.
+Before=reika-shell.service reika-waybar.service
+# Only with something that shows the icons: programs may hide in the tray.
+ConditionFileIsExecutable=|/usr/lib/reika-shell/reika-shell
+ConditionFileIsExecutable=|/usr/bin/waybar
+StartLimitIntervalSec=60
+StartLimitBurst=4
+
+[Service]
+Type=notify
+ExecStart=/usr/bin/reika-session tray
+Restart=on-failure
+RestartMode=direct
+RestartSec=100ms
+TimeoutStartSec=10
+TimeoutStopSec=5
+Slice=session.slice

@@ -27,4 +27,4 @@ Wants=graphical-session-pre.target
 After=graphical-session-pre.target
 Wants=reika-wallet.service reika-wallet-warning.service
 Wants=xdg-desktop-autostart.target
-Wants=reika-shell.service reika-waybar.service reika-idle.service reika-polkit-agent.service
+Wants=reika-tray.service reika-shell.service reika-waybar.service reika-idle.service reika-polkit-agent.service

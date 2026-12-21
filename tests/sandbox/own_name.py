@@ -1,7 +1,8 @@
 # SPDX-FileCopyrightText: 2026 ReikaDE contributors
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Owns a name on the bus, until it is ended. It speaks just enough D-Bus
-for that, as Python has no library for it."""
+"""Owns names on the bus, until it is ended; for a name with a + before it,
+it queues, as kded6 does. It never answers a call. It speaks just enough
+D-Bus for that, as Python has no library for it."""
 
 import os
 import socket
@@ -39,7 +40,9 @@ def call(serial, member, signature="", body=b""):
 
 
 call(1, "Hello")
-call(2, "RequestName", "su", pad(text(sys.argv[1]), 4) + struct.pack("<I", 4))
+for serial, name in enumerate(sys.argv[1:], 2):
+    flags = 0 if name.startswith("+") else 4
+    call(serial, "RequestName", "su", pad(text(name.removeprefix("+")), 4) + struct.pack("<I", flags))
 while bus.recv(4096):
     pass
 time.sleep(60)

@@ -1768,6 +1768,85 @@ def case_bridge_crashes():
             assert process.wait(30) == 0 and not failed_units(), failed_units()
 
 
+WATCHER = "org.kde.StatusNotifierWatcher"
+
+
+def bus_pid(name):
+    """The process that has this name on the bus, or 0."""
+    call = "busctl --user call org.freedesktop.DBus /org/freedesktop/DBus org.freedesktop.DBus GetConnectionUnixProcessID s"
+    answer = run(*call.split(), name, check=False)
+    return int(answer.stdout.split()[1]) if answer.returncode == 0 else 0
+
+
+def main_pid(unit):
+    return int(systemctl("show", "-P", "MainPID", unit))
+
+
+def tray_icons():
+    """What the tray lists, or None if nobody answers."""
+    out = run("busctl", "--user", "--json=short", "--timeout=2", "get-property", WATCHER,
+              "/StatusNotifierWatcher", WATCHER, "RegisteredStatusNotifierItems", check=False)
+    return json.loads(out.stdout)["data"] if out.returncode == 0 else None
+
+
+def tray_icon(name):
+    """A program that registers an icon."""
+    process = subprocess.Popen(["/usr/bin/python3", "-I", "/sandbox/own_name.py", name])
+    wait(name, lambda: bus_pid(name))
+    run("busctl", "--user", "call", WATCHER, "/StatusNotifierWatcher", WATCHER, "RegisterStatusNotifierItem", "s", name)
+    return process
+
+
+def case_tray():
+    """The list of the tray's icons is there before the shell, outlives its
+    crash, and does not go to kded6, which has none to offer."""
+    icon = "org.kde.StatusNotifierItem-77-1"
+    with RealUnits():
+        stub("shell", f"busctl --user status {WATCHER} > /dev/null && echo tray-first >> /tmp/started; exec sleep infinity")
+        systemctl("daemon-reload")
+        process = start(wallet_login("/none"))
+        wait("the shell", lambda: ["tray-first"] in started())
+        tray = main_pid("reika-tray.service")
+        assert tray and bus_pid(WATCHER) == tray
+        systemctl("start", "fake-kded6.service")
+        program = tray_icon(icon)
+        assert tray_icons() == [icon]
+        nobody = run("busctl", "--user", "call", WATCHER, "/StatusNotifierWatcher", WATCHER,
+                     "RegisterStatusNotifierItem", "s", "org.example.Nobody", check=False)
+        assert nobody.returncode != 0 and tray_icons() == [icon], "nobody has that name"
+
+        systemctl("kill", "--signal=KILL", "reika-shell.service")
+        wait("the shell, again", lambda: started().count(["tray-first"]) == 2)
+        assert bus_pid(WATCHER) == tray and tray_icons() == [icon]
+        program.kill()
+        program.wait()
+        wait("the icon to go", lambda: tray_icons() == [])
+
+        # If the list itself crashes, kded6 is next, and gives the name up.
+        os.kill(tray, signal.SIGKILL)
+        wait("the list, again", lambda: main_pid("reika-tray.service") not in (0, tray) and tray_icons() == [], 15)
+        assert bus_pid(WATCHER) == main_pid("reika-tray.service")
+        assert not active("fake-kded6.service") and active("reika-shell.service")
+        assert "kded6 has the tray's name" in LOG.read_text()
+        assert not failed_units(), failed_units()
+
+        # Another tray that works keeps its place, and this one waits.
+        command("logout", "--now")
+        assert process.wait(30) == 0 and not failed_units(), failed_units()
+        assert not bus_pid(WATCHER)
+        reset()
+        other = subprocess.Popen(["/usr/bin/python3", "-I", "/sandbox/own_name.py", WATCHER])
+        wait("the other tray", lambda: bus_pid(WATCHER) == other.pid)
+        process = start(wallet_login("/none"))
+        wait("the shell", lambda: ["tray-first"] in started())
+        assert bus_pid(WATCHER) == other.pid and active("reika-tray.service")
+        other.kill()
+        other.wait()
+        wait("its turn", lambda: tray_icons() == [])
+        command("logout", "--now")
+        assert process.wait(30) == 0 and not failed_units(), failed_units()
+
+
 def case_waybar_instead():
     """Waybar runs where the shell is not installed, or is masked."""
     with RealUnits():
@@ -1854,6 +1933,11 @@ def case_real_shell_crashes():
         display = {"WAYLAND_DISPLAY": environment()["WAYLAND_DISPLAY"]}
         program = subprocess.Popen([SESSION, "run", "--", "sleep", "9876"], env={**LOGIN, **display})
         wait("the program's scope", lambda: scope_of(program.pid).startswith("app-reika-sleep-"))
+        icon = "org.kde.StatusNotifierItem-88-1"
+        systemctl("start", "fake-kded6.service")
+        in_tray = tray_icon(icon)
+        shown = lambda: text("shell-out").count(f"tray[session]: + {icon}")  # noqa: E731
+        wait("the icon", lambda: shown() == 1)
         # Four starts in a minute: three crashes come back.
         took = []
         for crash in range(1, 5):
@@ -1865,6 +1949,7 @@ def case_real_shell_crashes():
                 break
             wait("the panel, again", lambda: panels() == crash + 1, 10)
             took.append(time.monotonic() - began)
+            wait("the icon, again", lambda: shown() == crash + 1)
             assert "waybar" not in [s[0] for s in started()], "no bar while it comes back"
         # RestartSec=1, then the shell's own start.
         assert max(took) < 2, took
@@ -1878,6 +1963,8 @@ def case_real_shell_crashes():
         command("logout", "--now")
         assert process.wait(30) == 0, LOG.read_text()
         program.wait(20)
+        in_tray.kill()
+        in_tray.wait()
         assert not failed_units(), failed_units()
         assert environment() == baseline
     return f"ok, the panel came back after {', '.join(f'{t:.1f}' for t in took)} s"
@@ -2496,7 +2583,9 @@ def start_systemd():
         "[Service]\nExecStart=/usr/bin/sleep infinity\n"
     )
     (units / "fake-kded6.service").write_text(
-        "[Service]\nType=dbus\nBusName=org.kde.kded6\nExecStart=/usr/bin/python3 -I /sandbox/own_name.py org.kde.kded6\n"
+        "[Service]\nType=dbus\nBusName=org.kde.kded6\n"
+        # The other name is of a module that it does not load.
+        "ExecStart=/usr/bin/python3 -I /sandbox/own_name.py +org.kde.StatusNotifierWatcher org.kde.kded6\n"
     )
     # A trap: D-Bus starts this if anything calls the name without an owner.
     # (Here, dbus-broker does not read the folder in ~/.local/share.)
