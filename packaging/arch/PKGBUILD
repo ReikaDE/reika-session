@@ -91,10 +91,11 @@ package_reika-desktop() {
            org.freedesktop.secrets
            xdg-desktop-portal xdg-desktop-portal-gtk xdg-desktop-portal-wlr
            pipewire wireplumber pipewire-pulse xorg-xwayland polkit
-           reika-shell reika-settings fuzzel)
+           networkmanager reika-shell reika-settings fuzzel)
   # fuzzel: the session's menu when logging out again while windows are
   # still open. pipewire-pulse: the shell's volume applet and Settings'
-  # Sound page use PulseAudio's interface. The shell has notifications, the
+  # Sound page use PulseAudio's interface. networkmanager: the shell's network
+  # applet; installing it does not start it. The shell has notifications, the
   # lock screen, and polkit's prompts, and reika-session the idle policy:
   # the programs that did that before are only fallbacks now.
   optdepends=('mako: notifications, where the shell does not run (kept out of Plasma)'
