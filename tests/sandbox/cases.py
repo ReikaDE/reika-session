@@ -2137,7 +2137,7 @@ def case_keyring_autostart():
 IDLE_OWN = pathlib.Path.home() / ".config/reika/idle"
 SESSION_SETTINGS = pathlib.Path.home() / ".config/reika/session"
 EFFECTS = {"Dim", "Undim", "ScreensOff", "ScreensOn", "Lock", "Suspend", "LockAndWait", "ReleaseSleep", "TakeSleep",
-           "Restart"}
+           "Restart", "RestartSleep"}
 
 
 def idle_compositor(more=""):
@@ -2341,8 +2341,9 @@ def released(mark):
 
 
 def case_idle_inhibitors():
-    """Each kind of inhibitor holds every stage back, until it is given
-    back or its program ends; and then the times start again."""
+    """While the screens are on, each kind of inhibitor holds every stage
+    back, until it is given back or its program ends; and then the times
+    start again."""
     if not pathlib.Path("/reika-comp").exists():
         return "skipped: no reika-comp"
     baseline = environment()
@@ -2353,7 +2354,7 @@ def case_idle_inhibitors():
         with FakeLogind():
             process = start(idle_compositor())
             # No locker: the lock stage needs none here.
-            idle = start_idle("1,2,30,60")
+            idle = start_idle("1,5,30,60")
             # A game through SDL or Steam: it crashes.
             game, _ = holder("/org/freedesktop/ScreenSaver", "org.freedesktop.ScreenSaver")
             held("serving")
@@ -2406,6 +2407,69 @@ def case_idle_inhibitors():
     finally:
         shutil.rmtree(SESSION_SETTINGS, ignore_errors=True)
         shutil.rmtree(TMP / "idle-config", ignore_errors=True)
+
+
+def case_idle_sound_at_night():
+    """An inhibitor while the screens are off (a chat's sound) does not turn
+    them on: it only holds sleep back, and the lock still comes. A key
+    turns them on, also meanwhile."""
+    if not pathlib.Path("/reika-comp").exists():
+        return "skipped: no reika-comp"
+    baseline = environment()
+    SESSION_SETTINGS.mkdir(parents=True, exist_ok=True)
+    (SESSION_SETTINGS / "session.toml").write_text('[sleep]\nwhen-idle = "on"\n')
+    script = TMP / "comp-script"
+    script.write_text("wait 15000\nkey space\nwait 600000\n")
+
+    def powers():
+        return re.findall(r'output (?:power|woken) output="HEADLESS-1" on=(\w+)',
+                          re.sub(r"\x1b\[[0-9;]*m", "", text("comp.log")))
+
+    def sound():
+        return holder("/org/freedesktop/ScreenSaver", "org.freedesktop.ScreenSaver")[0]
+
+    def silence(process):
+        process.stdin.close()
+        process.wait()
+
+    try:
+        with FakeLogind():
+            process = start(idle_compositor(f"--script {script}"))
+            idle = start_idle("1,2,4,7")
+            wait("the screens off", lambda: "ScreensOff" in effects())
+            chat = sound()
+            wait("the lock", lambda: "Lock" in effects())
+            # Longer than sleep's time, and nothing more came.
+            time.sleep(4)
+            assert effects() == ["Dim", "ScreensOff", "Lock"], effects()
+            assert powers() == ["false"], powers()
+            # A key, while it still sounds.
+            wait("the screens on", lambda: "Undim" in effects(), 15)
+            assert sorted(effects()[3:]) == ["ScreensOn", "Undim"], effects()
+            assert powers() == ["false", "true"], powers()
+            silence(chat)
+            wait("the times again", lambda: "Restart" in effects())
+
+            # Off again; two short sounds, and sleep a whole time after.
+            LOG.write_text("")
+            wait("the screens off", lambda: "ScreensOff" in effects())
+            for count in (1, 2):
+                silence(sound())
+                wait("sleep's time again", lambda: effects().count("RestartSleep") == count)
+            last = time.monotonic()
+            wait("sleep", lambda: "Suspend" in effects(), 15)
+            assert time.monotonic() - last > 6, effects()
+            assert "ScreensOn" not in effects()[:effects().index("Suspend")], effects()
+            assert powers() == ["false", "true", "false"], powers()
+            # After sleep they are on.
+            wait("the screens on", lambda: "ScreensOn" in effects(), 20)
+            stop_idle(idle)
+            command("logout", "--now")
+            finish(process, baseline)
+    finally:
+        shutil.rmtree(SESSION_SETTINGS, ignore_errors=True)
+        shutil.rmtree(TMP / "idle-config", ignore_errors=True)
+        script.unlink()
 
 
 def settings(text):

@@ -27,7 +27,7 @@ use crate::{
     files::{Files, log},
     inhibit::Service,
     logind::{Logind, Sleep},
-    policy::{Effect, Policy},
+    policy::{Effect, Policy, Stage},
     power::{self, Profile, TimedSleep},
     settings::{LidClosed, Settings},
     sys::{self, Signals},
@@ -386,6 +386,13 @@ impl Idle {
                     }
                 }
                 Effect::Restart => self.watch(),
+                Effect::RestartSleep => {
+                    let stages = power::stages(self.settings.times(self.profile));
+                    let sleep = stages.into_iter().find(|(stage, _)| *stage == Stage::Sleep);
+                    if let Some((stage, time)) = sleep {
+                        self.wayland.watch_again(stage, time);
+                    }
+                }
             }
         }
         if let Err(e) = self.wayland.flush() {

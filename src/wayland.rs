@@ -47,7 +47,7 @@ struct State {
     power: Option<ZwlrOutputPowerManagerV1>,
     /// The outputs turned off.
     off: Vec<ZwlrOutputPowerV1>,
-    notifications: Vec<ExtIdleNotificationV1>,
+    notifications: Vec<(Stage, ExtIdleNotificationV1)>,
     /// What came: a stage, and whether the user is idle for it.
     events: Vec<(Stage, bool)>,
 }
@@ -100,19 +100,35 @@ impl Wayland {
     /// New idle notifications, so the times start from now. What the old
     /// ones would have said is dropped.
     pub fn watch(&mut self, times: &[(Stage, Duration)]) {
-        for old in self.state.notifications.drain(..) {
+        for (_, old) in self.state.notifications.drain(..) {
             old.destroy();
         }
         self.state.events.clear();
-        let qh = self.queue.handle();
         for &(stage, time) in times {
-            let ms = u32::try_from(time.as_millis()).unwrap_or(u32::MAX);
-            let notification = self
-                .state
-                .notifier
-                .get_idle_notification(ms, &self.state.seat, &qh, stage);
-            self.state.notifications.push(notification);
+            self.notify(stage, time);
         }
+    }
+
+    /// The same for one stage; the others go on.
+    pub fn watch_again(&mut self, stage: Stage, time: Duration) {
+        self.state.notifications.retain(|(of, old)| {
+            if *of == stage {
+                old.destroy();
+            }
+            *of != stage
+        });
+        self.state.events.retain(|(of, _)| *of != stage);
+        self.notify(stage, time);
+    }
+
+    fn notify(&mut self, stage: Stage, time: Duration) {
+        let ms = u32::try_from(time.as_millis()).unwrap_or(u32::MAX);
+        let qh = self.queue.handle();
+        let notification = self
+            .state
+            .notifier
+            .get_idle_notification(ms, &self.state.seat, &qh, stage);
+        self.state.notifications.push((stage, notification));
     }
 
     /// Turns every screen off, or on again.

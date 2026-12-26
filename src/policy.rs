@@ -6,9 +6,13 @@
 //!
 //! - **Each stage acts once** when the compositor says that the user has
 //!   been idle for its time, and is undone when they are back.
-//! - **While anything inhibits,** idle notifications are ignored, and what
-//!   was done is undone. When the last inhibitor goes, the timers start
-//!   again: the compositor says "idle" only once, and that has passed.
+//! - **While anything inhibits,** idle notifications are ignored, and a
+//!   dimmed screen is bright again. When the last inhibitor goes, the timers
+//!   start again: the compositor says "idle" only once, and that has passed.
+//! - **An inhibitor keeps the screens on, but does not turn them on:** a
+//!   chat's sound, for one, inhibits while it plays, also at night. While
+//!   they are off it only holds sleep back, whose time starts again when the
+//!   last one goes. The lock still comes, since there is nothing to see.
 //! - **Before sleep, the session is locked** and only then is sleep
 //!   allowed to go on; after sleep, the timers start again.
 
@@ -41,6 +45,9 @@ pub enum Effect {
     TakeSleep,
     /// New idle notifications, so the times start from now.
     Restart,
+    /// The same for sleep only: the other stages keep their notifications,
+    /// which tell that the user is back.
+    RestartSleep,
 }
 
 #[derive(Debug, Default)]
@@ -71,7 +78,8 @@ impl Policy {
 
     /// The compositor says: idle for this stage's time.
     pub fn idled(&mut self, stage: Stage) -> Vec<Effect> {
-        if self.inhibited || self.acted.contains(&stage) {
+        let held = self.inhibited && !(stage == Stage::Lock && self.dark());
+        if held || self.acted.contains(&stage) {
             return vec![];
         }
         let effect = match stage {
@@ -101,11 +109,20 @@ impl Policy {
             return vec![];
         }
         self.inhibited = now;
-        if now {
-            self.undo_all()
-        } else {
-            vec![Effect::Restart]
+        match (now, self.dark()) {
+            (true, true) => vec![],
+            (true, false) => self.undo_all(),
+            (false, true) => {
+                self.acted.retain(|s| *s != Stage::Sleep);
+                vec![Effect::RestartSleep]
+            }
+            (false, false) => vec![Effect::Restart],
         }
+    }
+
+    /// The screens are off, and nobody is back yet.
+    fn dark(&self) -> bool {
+        self.acted.contains(&Stage::Off)
     }
 
     /// The times start again: new power times, or `SimulateUserActivity`.
@@ -174,16 +191,42 @@ mod tests {
     fn inhibitors_stop_every_stage_and_undo_them() {
         let mut p = Policy::new(true);
         assert_eq!(p.idled(Stage::Dim), [Dim]);
-        assert_eq!(p.idled(Stage::Off), [ScreensOff]);
-        assert_eq!(p.set_inhibited(true), [ScreensOn, Undim]);
+        assert_eq!(p.set_inhibited(true), [Undim]);
         assert_eq!(p.set_inhibited(true), [], "no change");
         for stage in STAGES {
             assert_eq!(p.idled(stage), [], "{stage:?}");
         }
-        assert_eq!(p.resumed(Stage::Off), [], "undone already");
+        assert_eq!(p.resumed(Stage::Dim), [], "undone already");
         // The idle notifications passed meanwhile: they start again.
         assert_eq!(p.set_inhibited(false), [Restart]);
         assert_eq!(p.idled(Stage::Dim), [Dim]);
+    }
+
+    #[test]
+    fn inhibitors_do_not_turn_the_screens_on() {
+        let mut p = Policy::new(true);
+        p.idled(Stage::Dim);
+        assert_eq!(p.idled(Stage::Off), [ScreensOff]);
+        // A chat's sound, before the lock.
+        assert_eq!(p.set_inhibited(true), []);
+        assert_eq!(p.idled(Stage::Lock), [Lock], "nothing to see: it locks");
+        assert_eq!(p.idled(Stage::Sleep), [], "sleep is held back");
+        // Its time starts again; the others' have acted already.
+        assert_eq!(p.set_inhibited(false), [RestartSleep]);
+        assert_eq!(p.idled(Stage::Sleep), [Suspend]);
+        // One after a sleep that did not come: it is tried again.
+        assert_eq!(p.set_inhibited(true), []);
+        assert_eq!(p.set_inhibited(false), [RestartSleep]);
+        assert_eq!(p.idled(Stage::Sleep), [Suspend]);
+        // The user is back, also while something inhibits.
+        assert_eq!(p.set_inhibited(true), []);
+        assert_eq!(p.resumed(Stage::Dim), [Undim]);
+        assert_eq!(p.resumed(Stage::Off), [ScreensOn]);
+        // From here it keeps them on.
+        for stage in STAGES {
+            assert_eq!(p.idled(stage), [], "{stage:?}");
+        }
+        assert_eq!(p.set_inhibited(false), [Restart]);
     }
 
     #[test]
